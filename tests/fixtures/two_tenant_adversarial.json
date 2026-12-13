@@ -1,0 +1,148 @@
+{
+  "fixture_id": "two_tenant_adversarial",
+  "prd_reference": "Section 10.1, Section 12.2 T01, T02, ORG-01, AUD-01",
+  "synthetic": true,
+  "organizations": {
+    "org_alpha": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "name": "Synthetic Pantry Alpha",
+      "timezone": "America/New_York"
+    },
+    "org_beta": {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "name": "Synthetic Pantry Beta",
+      "timezone": "America/Chicago"
+    }
+  },
+  "users": [
+    { "id": "70000000-0000-4000-8000-000000000001", "org_key": "org_alpha", "role": "admin", "label": "alpha_admin" },
+    { "id": "70000000-0000-4000-8000-000000000002", "org_key": "org_alpha", "role": "operator", "label": "alpha_operator" },
+    { "id": "70000000-0000-4000-8000-000000000003", "org_key": "org_alpha", "role": "planner", "label": "alpha_planner" },
+    { "id": "70000000-0000-4000-8000-000000000004", "org_key": "org_alpha", "role": "viewer", "label": "alpha_viewer" },
+    { "id": "70000000-0000-4000-8000-000000000005", "org_key": "org_beta", "role": "admin", "label": "beta_admin" },
+    { "id": "70000000-0000-4000-8000-000000000006", "org_key": "org_beta", "role": "operator", "label": "beta_operator" },
+    { "id": "70000000-0000-4000-8000-000000000007", "org_key": "org_beta", "role": "planner", "label": "beta_planner" },
+    { "id": "70000000-0000-4000-8000-000000000008", "org_key": "org_beta", "role": "viewer", "label": "beta_viewer" }
+  ],
+  "invitations": [
+    {
+      "id": "80000000-0000-4000-8000-000000000001",
+      "org_key": "org_alpha",
+      "role": "operator",
+      "token_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expires_at": "2026-12-30T23:59:59Z",
+      "consumed_at": null,
+      "revoked_at": null,
+      "state": "active"
+    },
+    {
+      "id": "80000000-0000-4000-8000-000000000002",
+      "org_key": "org_alpha",
+      "role": "planner",
+      "token_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expires_at": "2026-12-01T00:00:00Z",
+      "consumed_at": null,
+      "revoked_at": null,
+      "state": "expired"
+    },
+    {
+      "id": "80000000-0000-4000-8000-000000000003",
+      "org_key": "org_alpha",
+      "role": "viewer",
+      "token_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "expires_at": "2026-12-30T23:59:59Z",
+      "consumed_at": "2026-12-13T10:00:00Z",
+      "revoked_at": null,
+      "state": "consumed"
+    },
+    {
+      "id": "80000000-0000-4000-8000-000000000004",
+      "org_key": "org_beta",
+      "role": "admin",
+      "token_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "expires_at": "2026-12-30T23:59:59Z",
+      "consumed_at": null,
+      "revoked_at": "2026-12-13T11:00:00Z",
+      "state": "revoked"
+    }
+  ],
+  "tenant_records": {
+    "org_alpha_lot_id": "40000000-0000-4000-8000-000000000101",
+    "org_beta_lot_id": "40000000-0000-4000-8000-000000000201",
+    "org_alpha_event_id": "30000000-0000-4000-8000-000000000101",
+    "org_beta_event_id": "30000000-0000-4000-8000-000000000201",
+    "org_alpha_policy_id": "20000000-0000-4000-8000-000000000101",
+    "org_beta_policy_id": "20000000-0000-4000-8000-000000000201"
+  },
+  "adversarial_cases": [
+    {
+      "case_id": "ADV-01",
+      "description": "Alpha admin attempts direct SELECT of Beta lot using known UUID",
+      "actor": "alpha_admin",
+      "target_org": "org_beta",
+      "target_record": "org_beta_lot_id",
+      "expected_outcome": "denied_or_zero_rows"
+    },
+    {
+      "case_id": "ADV-02",
+      "description": "Beta admin attempts INSERT of inventory_movement referencing Alpha lot_id under Beta org_id",
+      "actor": "beta_admin",
+      "target_org": "org_beta",
+      "target_record": "org_alpha_lot_id",
+      "expected_outcome": "composite_fk_violation"
+    },
+    {
+      "case_id": "ADV-03",
+      "description": "User attempts to redeem active Alpha invite while requesting membership in org_beta",
+      "actor": "unaffiliated_user",
+      "invitation_id": "80000000-0000-4000-8000-000000000001",
+      "claimed_org": "org_beta",
+      "expected_outcome": "rejected_tenant_mismatch"
+    },
+    {
+      "case_id": "ADV-04",
+      "description": "User attempts to redeem expired invitation",
+      "actor": "unaffiliated_user",
+      "invitation_id": "80000000-0000-4000-8000-000000000002",
+      "expected_outcome": "rejected_expired"
+    },
+    {
+      "case_id": "ADV-05",
+      "description": "User attempts to reuse already-consumed invitation",
+      "actor": "unaffiliated_user",
+      "invitation_id": "80000000-0000-4000-8000-000000000003",
+      "expected_outcome": "rejected_consumed"
+    },
+    {
+      "case_id": "ADV-06",
+      "description": "User attempts to redeem revoked Beta admin invitation",
+      "actor": "unaffiliated_user",
+      "invitation_id": "80000000-0000-4000-8000-000000000004",
+      "expected_outcome": "rejected_revoked"
+    },
+    {
+      "case_id": "ADV-07",
+      "description": "Alpha operator attempts to release a safety hold (admin-only action)",
+      "actor": "alpha_operator",
+      "target_org": "org_alpha",
+      "action": "release_hold",
+      "expected_outcome": "forbidden_403"
+    },
+    {
+      "case_id": "ADV-08",
+      "description": "Alpha planner attempts to approve/reserve a plan (admin-only action)",
+      "actor": "alpha_planner",
+      "target_org": "org_alpha",
+      "action": "approve_plan",
+      "expected_outcome": "forbidden_403"
+    },
+    {
+      "case_id": "ADV-09",
+      "description": "Alpha viewer attempts to receive stock or create an event",
+      "actor": "alpha_viewer",
+      "target_org": "org_alpha",
+      "action": "receive_lot",
+      "expected_outcome": "forbidden_403"
+    }
+  ]
+}

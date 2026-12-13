@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  fixtures-and-engine:
+    name: Engine & Deterministic Fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run fixture integrity tests (stdlib)
+        run: python -m unittest discover -s services/engine/tests -p "test_*.py" -v
+      - name: Install engine dependencies and run pytest
+        working-directory: services/engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest -v
+
+  web-checks:
+    name: Web Lint & Typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies (when lockfile exists) or skip
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+            npm run typecheck
+            npm run lint
+          else
+            echo "package-lock.json not yet generated (G0 baseline); skipping npm ci."
+          fi
+
+  postgres-t01:
+    name: PostgreSQL T01 Tenant Isolation & RLS
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: pantryopt_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run T01 RLS and RBAC adversarial SQL suite
+        env:
+          PGPASSWORD: postgres_ci_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t01_rls.sql

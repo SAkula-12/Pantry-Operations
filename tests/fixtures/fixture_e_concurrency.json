@@ -1,0 +1,51 @@
+{
+  "fixture_id": "fixture_e_concurrency",
+  "prd_reference": "Section 6.6 Fixture E, T10",
+  "synthetic": true,
+  "org": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "name": "Synthetic Pantry Alpha",
+    "timezone": "America/New_York"
+  },
+  "lot": {
+    "id": "40000000-0000-4000-8000-000000000040",
+    "lot_code": "SHARED-TEN-CANS",
+    "product_code": "protein_can",
+    "category_code": "protein",
+    "canonical_unit": "can",
+    "on_hand": 10,
+    "reserved": 0,
+    "eligibility_status": "eligible",
+    "revision": 1
+  },
+  "competing_events": [
+    {
+      "event_id": "30000000-0000-4000-8000-000000000005",
+      "run_id": "50000000-0000-4000-8000-000000000001",
+      "event_revision": 1,
+      "requested_reservation_by_lot": {
+        "40000000-0000-4000-8000-000000000040": 10
+      },
+      "idempotency_key": "approve-evt-5-run-1"
+    },
+    {
+      "event_id": "30000000-0000-4000-8000-000000000006",
+      "run_id": "50000000-0000-4000-8000-000000000002",
+      "event_revision": 1,
+      "requested_reservation_by_lot": {
+        "40000000-0000-4000-8000-000000000040": 10
+      },
+      "idempotency_key": "approve-evt-6-run-2"
+    }
+  ],
+  "expected": {
+    "total_approvals_succeeded": 1,
+    "total_approvals_conflicted": 1,
+    "conflict_http_status": 409,
+    "final_lot_on_hand": 10,
+    "final_lot_reserved": 10,
+    "final_lot_available": 0,
+    "require_nonnegative_available": true,
+    "second_event_must_replan": true
+  }
+}

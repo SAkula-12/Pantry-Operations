@@ -1,0 +1,26 @@
+# Dependencies & virtualenvs
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Next.js
+apps/web/.next/
+apps/web/out/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# OS & editor
+.DS_Store
+Thumbs.db
+
+# Temporary uploads & logs
+*.log
+tmp/

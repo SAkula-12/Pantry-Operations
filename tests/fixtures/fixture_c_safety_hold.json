@@ -1,0 +1,88 @@
+{
+  "fixture_id": "fixture_c_safety_hold",
+  "prd_reference": "Section 6.6 Fixture C, T05, T09, T12",
+  "synthetic": true,
+  "org": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "name": "Synthetic Pantry Alpha",
+    "timezone": "America/New_York"
+  },
+  "policy_version": {
+    "id": "20000000-0000-4000-8000-000000000003",
+    "version": 1,
+    "objective_policy": "fairness_first_lexicographic",
+    "handling_buffer_hours": 0
+  },
+  "event": {
+    "id": "30000000-0000-4000-8000-000000000003",
+    "event_type": "weekly_distribution",
+    "starts_at": "2026-12-22T14:00:00Z",
+    "ends_at": "2026-12-22T18:00:00Z",
+    "demand_source": "confirmed"
+  },
+  "cohorts": [
+    {
+      "code": "small",
+      "demand": 10,
+      "minimum_packages": 0,
+      "requirements": {
+        "rice": { "amount": 1, "canonical_unit": "pack" },
+        "protein": { "amount": 1, "canonical_unit": "pack" }
+      }
+    }
+  ],
+  "lots": [
+    {
+      "id": "40000000-0000-4000-8000-000000000020",
+      "lot_code": "RICE-ELIG-20",
+      "product_code": "rice_pack",
+      "category_code": "rice",
+      "canonical_unit": "pack",
+      "on_hand": 20,
+      "reserved": 0,
+      "eligibility_status": "eligible",
+      "date_type": "best_by",
+      "label_date": "2027-02-01",
+      "approved_cutoff_at": "2027-02-01T23:59:59Z",
+      "revision": 1
+    },
+    {
+      "id": "40000000-0000-4000-8000-000000000021",
+      "lot_code": "PROT-HOLD-10",
+      "product_code": "protein_pack",
+      "category_code": "protein",
+      "canonical_unit": "pack",
+      "on_hand": 10,
+      "reserved": 0,
+      "eligibility_status": "hold",
+      "hold_reason": "Pending temperature inspection",
+      "date_type": "use_by",
+      "label_date": "2026-12-30",
+      "approved_cutoff_at": null,
+      "revision": 1
+    }
+  ],
+  "eligible_mappings": [
+    { "category_code": "rice", "group_code": "rice", "factor_num": 1, "factor_den": 1, "is_substitution": false },
+    { "category_code": "protein", "group_code": "protein", "factor_num": 1, "factor_den": 1, "is_substitution": false }
+  ],
+  "expected": {
+    "status": "optimal",
+    "approvable": true,
+    "households_requested": 10,
+    "complete_packages": 0,
+    "unmet_households": 10,
+    "minimum_cohort_coverage_bps": 0,
+    "lot_picks_total": {},
+    "excluded_stock": [
+      {
+        "lot_code": "PROT-HOLD-10",
+        "on_hand": 10,
+        "canonical_unit": "pack",
+        "reason": "hold"
+      }
+    ],
+    "warnings": ["PROTEIN_SHORTAGE", "EXCLUDED_HELD_STOCK"],
+    "note": "Hold must never be auto-released to increase fulfillment."
+  }
+}

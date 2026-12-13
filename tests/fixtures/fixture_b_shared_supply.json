@@ -1,0 +1,72 @@
+{
+  "fixture_id": "fixture_b_shared_supply",
+  "prd_reference": "Section 6.6 Fixture B, T09",
+  "synthetic": true,
+  "org": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "name": "Synthetic Pantry Alpha",
+    "timezone": "America/New_York"
+  },
+  "policy_version": {
+    "id": "20000000-0000-4000-8000-000000000002",
+    "version": 1,
+    "objective_policy": "fairness_first_lexicographic",
+    "handling_buffer_hours": 0
+  },
+  "event": {
+    "id": "30000000-0000-4000-8000-000000000002",
+    "event_type": "weekly_distribution",
+    "starts_at": "2026-12-21T14:00:00Z",
+    "ends_at": "2026-12-21T18:00:00Z",
+    "demand_source": "confirmed"
+  },
+  "cohorts": [
+    {
+      "code": "standard",
+      "demand": 2,
+      "minimum_packages": 0,
+      "requirements": {
+        "group_a": { "amount": 2, "canonical_unit": "can" },
+        "group_b": { "amount": 2, "canonical_unit": "can" }
+      }
+    }
+  ],
+  "lots": [
+    {
+      "id": "40000000-0000-4000-8000-000000000010",
+      "lot_code": "SHARED-CANS-01",
+      "product_code": "mixed_veg_can",
+      "category_code": "canned_goods",
+      "canonical_unit": "can",
+      "on_hand": 5,
+      "reserved": 0,
+      "eligibility_status": "eligible",
+      "date_type": "best_by",
+      "label_date": "2027-06-01",
+      "approved_cutoff_at": "2027-06-01T23:59:59Z",
+      "revision": 1
+    }
+  ],
+  "eligible_mappings": [
+    { "category_code": "canned_goods", "group_code": "group_a", "factor_num": 1, "factor_den": 1, "is_substitution": false },
+    { "category_code": "canned_goods", "group_code": "group_b", "factor_num": 1, "factor_den": 1, "is_substitution": true }
+  ],
+  "expected": {
+    "status": "optimal",
+    "approvable": true,
+    "households_requested": 2,
+    "complete_packages": 1,
+    "unmet_households": 1,
+    "minimum_cohort_coverage_bps": 5000,
+    "cohorts": {
+      "standard": { "demand": 2, "allocated": 1, "unmet": 1 }
+    },
+    "lot_picks_total": {
+      "SHARED-CANS-01": 4
+    },
+    "remaining_eligible_by_lot": {
+      "SHARED-CANS-01": 1
+    },
+    "note": "Five shared cans cannot satisfy 2 households x (2 + 2 = 4 cans/package); no double-counting."
+  }
+}
