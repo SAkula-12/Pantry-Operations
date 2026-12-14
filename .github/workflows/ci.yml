@@ -45,8 +45,8 @@ jobs:
             echo "package-lock.json not yet generated (G0 baseline); skipping npm ci."
           fi
 
-  postgres-g1:
-    name: PostgreSQL G1 Suite (T01-T06)
+  postgres-g1-g3:
+    name: PostgreSQL G1-G3 Suite (T01-T07, T10-T12)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -74,3 +74,8 @@ jobs:
           PGPASSWORD: postgres_ci_password
         run: |
           psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql
+      - name: Run T07, T10-T12 G2/G3 Planning & Execution SQL suite
+        env:
+          PGPASSWORD: postgres_ci_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql

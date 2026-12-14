@@ -11,8 +11,8 @@
 |---|---|---|---|---|---|
 | `G0` | Development baseline (monorepo, PRD, traceability, ADRs, deterministic synthetic fixtures) | Complete (pending Step 1 review) | 2026-12-13 | uncommitted (pre-git init) | Monorepo scaffolded, PRD/DECISIONS/TRACEABILITY/RELEASE_EVIDENCE written, Fixtures A–E + `two_tenant_adversarial` validated (8/8 unittest pass). |
 | `G1` | Data foundation (Supabase schema, RLS, composite FKs, RBAC, ledger, CSV import, `T01`–`T04`, `T06`) | Complete (DB foundation) | 2026-12-13 | `fca7823` | `postgres-g1` (`T01`–`T06` + `ADV-07`, `ADV-09`), `fixtures-and-engine`, and `web-checks` all PASSED in GitHub Actions CI. |
-| `G2` | Planning (events, timezones, forecast fallback, CP-SAT solver, `T05`, `T07`–`T09`) | In progress | — | — | Implementing Python forecasting & CP-SAT allocation engine slice (`ML-01`–`ML-02`, `OPT-01`–`OPT-03`, `T08`, `T09`). |
-| `G3` | Execution (atomic approval, cancel, safety invalidation, reconciliation, reports/audit, `T10`–`T13`) | Not started | — | — | Blocked on G2 |
+| `G2` | Planning (events, timezones, forecast fallback, CP-SAT solver, `T05`, `T07`–`T09`) | In progress (Engine complete) | 2026-12-13 | `8e95e37` | `T08` & `T09` PASSED in GitHub Actions CI #3 (`pytest` with OR-Tools + FastAPI, 0 skipped). Event/timezone DB schema (`T07`) in progress. |
+| `G3` | Execution (atomic approval, cancel, safety invalidation, reconciliation, reports/audit, `T10`–`T13`) | In progress | — | — | Authoring Migration 0005 and `T10`–`T12` PostgreSQL verification suite. |
 | `G4` | Pilot-ready software (hosted synthetic demo, security scan, backup/restore drill, `T14`) | Not started | — | — | Blocked on G3 |
 | `G5` | Authorized pilot (partner sign-off, food safety policy, shadow mode) | Not started | — | — | Requires external partner authorization |
 
@@ -26,14 +26,14 @@
 | `T02` | PASSED | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql` (GitHub Actions CI, commit `fca7823`) | `postgres-g1` PASSED on PostgreSQL 16. |
 | `T03` | PASSED | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql` (GitHub Actions CI, commit `fca7823`) | `postgres-g1` PASSED on PostgreSQL 16 (includes `ADV-09` viewer receipt denial). |
 | `T04` | PASSED | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql` (GitHub Actions CI, commit `fca7823`) | `postgres-g1` PASSED on PostgreSQL 16. |
-| `T05` | PASSED (G1 DB scope) | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql` (GitHub Actions CI, commit `fca7823`) | `postgres-g1` PASSED on PostgreSQL 16 (`ADV-07` operator release denial, FEFO ordering, recalled-restore rejection). Solver FEFO verified in G2. |
+| `T05` | PASSED | 2026-12-13 | `psql ... -f tests/db/test_t02_t06_g1.sql` (`fca7823`) & `pytest -v` (`8e95e37`) | DB FEFO/eligibility (`fca7823`) and CP-SAT FEFO/held-lot exclusion (`8e95e37`) both PASSED. |
 | `T06` | PASSED | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql` (GitHub Actions CI, commit `fca7823`) | `postgres-g1` PASSED on PostgreSQL 16 (atomic rollback, exact reimport idempotency, changed-payload conflict). |
-| `T07` | Not run | — | — | Pending G2 events/timezones |
-| `T08` | PASSED (unit) | 2026-12-13 | `python -m unittest discover -s services/engine/tests -p "test_*.py" -v` | 4/4 `test_forecasting.py` tests passed locally (`median=93`, confirmed override, chronological split, served-only proxy, rolling-origin empirical interval). |
-| `T09` | Pending CI pytest | 2026-12-13 | `pytest -v` (CI Python 3.12) | 3/3 validator & bounds tests passed locally; 5 CP-SAT + 3 FastAPI tests skipped locally (`ortools`/`fastapi` not installed on local Python 3.15.2) and queued for CI `fixtures-and-engine`. |
-| `T10` | Not run | — | — | Fixture E defined in G0; DB concurrency tests pending G3 |
-| `T11` | Not run | — | — | Pending G3 cancel/reconciliation |
-| `T12` | Not run | — | — | Pending G3 post-approval hold invalidation |
+| `T07` | Pending CI PG run | — | — | Migration 0005 + `T07` SQL tests in progress. |
+| `T08` | PASSED | 2026-12-13 | `pytest -v` (GitHub Actions CI #3, commit `8e95e37`) | `fixtures-and-engine` PASSED (0 skipped): `test_forecasting.py` + `/internal/forecast`. |
+| `T09` | PASSED | 2026-12-13 | `pytest -v` (GitHub Actions CI #3, commit `8e95e37`) | `fixtures-and-engine` PASSED (0 skipped): Fixtures A–D, 25 randomized instances vs exhaustive search, `/internal/allocate`. |
+| `T10` | Pending CI PG run | — | `psql ... -f tests/db/test_t07_t10_t12_g2_g3.sql` | Migration 0005 + Fixture E concurrency, stale revision, `ADV-08` SQL tests authored; awaiting CI PostgreSQL 16 run. |
+| `T11` | Pending CI PG run | — | `psql ... -f tests/db/test_t07_t10_t12_g2_g3.sql` | Migration 0005 + cancel/reconcile (`10 -> 8 -> 2`, retry idempotency) SQL tests authored; awaiting CI PostgreSQL 16 run. |
+| `T12` | Pending CI PG run | — | `psql ... -f tests/db/test_t07_t10_t12_g2_g3.sql` | Migration 0005 + post-approval safety hold invalidation SQL tests authored; awaiting CI PostgreSQL 16 run. |
 | `T13` | Not run | — | — | Pending G3/G4 reporting & audit |
 | `T14` | Not run | — | — | Pending G4 E2E, security & restore drill |
 
@@ -81,3 +81,12 @@
 - **Commit SHA:** `uncommitted` (queued for G2 engine commit & CI Python 3.12 `pytest`)
 - **Command:** `python -m unittest discover -s services/engine/tests -p "test_*.py" -v`
 - **Output:** `Ran 33 tests in 0.031s` — `OK (skipped=8)` (25 passed: 8 fixture + 10 migration contract + 4 `T08` forecasting + 3 allocator validator/bounds; 8 skipped: 5 CP-SAT + 3 FastAPI endpoint tests pending CI Python 3.12 run).
+
+### Run 7 — GitHub Actions CI #3 G2 Planning Engine Verification (2026-12-13)
+- **Environment:** GitHub Actions `ubuntu-latest`, Python 3.12 (`pytest` with `ortools==9.11.4210`, `fastapi==0.115.6`), PostgreSQL 16, Node 22
+- **Run URL:** https://github.com/SAkula-12/Pantry-Operations/actions/runs/49200337255
+- **Commit SHA:** `8e95e37`
+- **Jobs & Output:**
+  - `fixtures-and-engine` (`pytest` with OR-Tools + FastAPI, 0 skipped): **PASSED**
+  - `postgres-g1`: **PASSED**
+  - `web-checks`: **PASSED** (31s total)
