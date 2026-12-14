@@ -12,8 +12,8 @@
 | `G0` | Development baseline (monorepo, PRD, traceability, ADRs, deterministic synthetic fixtures) | Complete (pending Step 1 review) | 2026-12-13 | uncommitted (pre-git init) | Monorepo scaffolded, PRD/DECISIONS/TRACEABILITY/RELEASE_EVIDENCE written, Fixtures A–E + `two_tenant_adversarial` validated (8/8 unittest pass). |
 | `G1` | Data foundation (Supabase schema, RLS, composite FKs, RBAC, ledger, CSV import, `T01`–`T04`, `T06`) | Complete (DB foundation) | 2026-12-13 | `fca7823` | `postgres-g1` (`T01`–`T06` + `ADV-07`, `ADV-09`), `fixtures-and-engine`, and `web-checks` all PASSED in GitHub Actions CI. |
 | `G2` | Planning (events, timezones, forecast fallback, CP-SAT solver, `T05`, `T07`–`T09`) | Complete | 2026-12-14 | `80e9e9f` | `T05`, `T07`, `T08`, `T09` all PASSED across Python `pytest` and PostgreSQL 16 CI #5. |
-| `G3` | Execution (atomic approval, cancel, safety invalidation, reconciliation, reports/audit, `T10`–`T13`) | In progress (`T10`–`T12` passed) | 2026-12-14 | `80e9e9f` | `T10`–`T12` PASSED on PostgreSQL 16 in CI #5; implementing `T13` reporting/audit & `apps/web` BFF slice. |
-| `G4` | Pilot-ready software (hosted synthetic demo, security scan, backup/restore drill, `T14`) | Not started | — | — | Blocked on G3 |
+| `G3` | Execution (atomic approval, cancel, safety invalidation, reconciliation, reports/audit, `T10`–`T13`) | Complete | 2026-12-14 | `e928dbb` | `T10`–`T13` all PASSED across PostgreSQL 16 (`postgres-g1-g3`) and `csv.test.ts` (`web-checks`) in CI #6. |
+| `G4` | Pilot-ready software (hosted synthetic demo, security scan, backup/restore drill, `T14`) | In progress | — | — | Completing P0 `/api/v1` BFF routes, accessible UI screens, and `T14` verification. |
 | `G5` | Authorized pilot (partner sign-off, food safety policy, shadow mode) | Not started | — | — | Requires external partner authorization |
 
 ---
@@ -34,8 +34,8 @@
 | `T10` | PASSED | 2026-12-14 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql` (CI #5, `80e9e9f`) | `postgres-g1-g3` PASSED (Fixture E concurrency, stale revision, `ADV-08` planner denial). |
 | `T11` | PASSED | 2026-12-14 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql` (CI #5, `80e9e9f`) | `postgres-g1-g3` PASSED (cancel release once, `10 -> 8 -> 2` reconciliation, retry idempotency). |
 | `T12` | PASSED | 2026-12-14 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql` (CI #5, `80e9e9f`) | `postgres-g1-g3` PASSED (post-approval hold invalidates run, releases reservations, blocks reconciliation). |
-| `T13` | Pending CI PG run | 2026-12-14 | `node --test apps/web/tests/csv.test.ts` & `psql ... -f tests/db/test_t13_reports_audit.sql` | Safe CSV formula-escaping & PII-column rejection passed (2/2); Migration 0006 contract tests passed (2/2); PostgreSQL `T13` queued for CI. |
-| `T14` | Not run | — | — | Pending G4 E2E, security & restore drill |
+| `T13` | PASSED | 2026-12-14 | `psql ... -f tests/db/test_t13_reports_audit.sql` & `node --test tests/csv.test.ts` (CI #6, `e928dbb`) | `postgres-g1-g3` (`T13` unit separation & admin audit) and `web-checks` (`csv.test.ts`) PASSED. |
+| `T14` | In progress (CI queued) | 2026-12-14 | `node --test`, `tsc --noEmit`, `eslint`, `next build`, `npm audit --audit-level=high` | Local web unit tests (5/5), typecheck, ESLint, Next.js 16.5.1 build, and `npm audit` (0 vulnerabilities) all PASSED; queued for CI verification. |
 
 ---
 
@@ -98,3 +98,22 @@
   - `postgres-g1-g3` (`T01`–`T07`, `T10`–`T12`): **PASSED**
   - `fixtures-and-engine`: **PASSED**
   - `web-checks`: **PASSED** (24s total)
+
+### Run 9 — GitHub Actions CI #6 `T13` & BFF Verification (2026-12-14)
+- **Environment:** GitHub Actions `ubuntu-latest`, PostgreSQL 16, Python 3.12, Node 22 (`https://github.com/SAkula-12/Pantry-Operations/actions`)
+- **Commit SHA:** `e928dbb`
+- **Jobs & Output:**
+  - `postgres-g1-g3` (including `T13`): **PASSED**
+  - `fixtures-and-engine`: **PASSED**
+  - `web-checks` (including `csv.test.ts`): **PASSED** (31s total)
+
+### Run 10 — Gate G4 BFF, Staff UI, Security Audit & Build Verification (2026-12-14)
+- **Environment:** Windows, Node v26.13.1, Next.js 16.5.1, Python 3.15.2
+- **Commit SHA:** `uncommitted` (queued for CI on push)
+- **Commands & Output:**
+  - `node --test tests/*.test.ts`: **5 passed, 0 failed** (`csv.test.ts`, `errors.test.ts`, `imports.test.ts`)
+  - `npm.cmd run typecheck` (`tsc --noEmit`): **PASSED** (0 errors)
+  - `npm.cmd run lint` (`eslint src tests`): **PASSED** (0 errors, 0 warnings)
+  - `npm.cmd run build` (`next build`): **PASSED** (24 `/api/v1` routes + 6 UI pages compiled)
+  - `npm.cmd audit --audit-level=high`: **PASSED** (`found 0 vulnerabilities`)
+  - `python -m unittest discover -s services/engine/tests -p "test_*.py" -v`: **30 passed, 8 skipped** (`ortools`/`fastapi` run in CI Python 3.12)

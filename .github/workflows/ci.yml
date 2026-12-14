@@ -35,17 +35,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run web unit tests (safe CSV)
-        run: node --test tests/csv.test.ts
-      - name: Install dependencies (when lockfile exists) or skip
+      - name: Install dependencies and run tests, typecheck, lint, build, audit
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-            npm run typecheck
-            npm run lint
-          else
-            echo "package-lock.json not yet generated (G0 baseline); skipping npm ci."
-          fi
+          npm ci
+          node --test tests/*.test.ts
+          npm run typecheck
+          npm run lint
+          npm run build
+          npm audit --audit-level=high
 
   postgres-g1-g3:
     name: PostgreSQL G1-G3 Suite (T01-T07, T10-T12)
