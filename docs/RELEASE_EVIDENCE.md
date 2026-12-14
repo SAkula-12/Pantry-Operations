@@ -22,12 +22,12 @@
 
 | Test ID | Status | Last Run Date | Command | Observed Result |
 |---|---|---|---|---|
-| `T01` | Pending live PG run | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t01_rls.sql` | Authored `tests/db/test_t01_rls.sql` + CI `postgres:16` job; offline static contract tests (`test_migration_0001_contract.py`) passed 6/6; live PostgreSQL run blocked locally (`psql`/`docker`/`supabase` not installed). |
-| `T02` | Not run | — | — | Pending G1 schema & policy versioning |
-| `T03` | Not run | — | — | Pending G1 ledger & unit validation |
-| `T04` | Not run | — | — | Pending G1 ledger corrections |
-| `T05` | Not run | — | — | Fixtures A & C defined in G0; eligibility & solver tests pending G1/G2 |
-| `T06` | Not run | — | — | Pending G1 CSV preview/commit |
+| `T01` | PASSED | 2026-12-13 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t01_rls.sql` (GitHub Actions CI #1, commit `68829cd`) | `PostgreSQL T01 Tenant Isolation & RLS: PASSED (20s)` on PostgreSQL 16; `Engine & Deterministic Fixtures: PASSED (27s)`. |
+| `T02` | Pending CI PG run | — | `psql ... -f tests/db/test_t02_t06_g1.sql` | Migration 0002 + `T02` SQL test authored; offline contract tests pass; awaiting CI PostgreSQL 16 run. |
+| `T03` | Pending CI PG run | — | `psql ... -f tests/db/test_t02_t06_g1.sql` | Migration 0003 + `T03` SQL test authored; offline contract tests pass; awaiting CI PostgreSQL 16 run. |
+| `T04` | Pending CI PG run | — | `psql ... -f tests/db/test_t02_t06_g1.sql` | Migration 0003 + `T04` SQL test authored; offline contract tests pass; awaiting CI PostgreSQL 16 run. |
+| `T05` | Pending CI PG run | — | `psql ... -f tests/db/test_t02_t06_g1.sql` | Migration 0003 + `T05` DB FEFO/eligibility SQL test authored; solver portion pending G2. |
+| `T06` | Pending CI PG run | — | `psql ... -f tests/db/test_t02_t06_g1.sql` | Migration 0004 + `T06` atomic batch & idempotency SQL test authored; awaiting CI PostgreSQL 16 run. |
 | `T07` | Not run | — | — | Pending G2 events/timezones |
 | `T08` | Not run | — | — | Pending G2 forecasting |
 | `T09` | Not run | — | — | Fixtures A–D defined in G0; CP-SAT solver tests pending G2 |
@@ -53,4 +53,17 @@
 - **Commit SHA:** `uncommitted`
 - **Command:** `python -m unittest discover -s services/engine/tests -p "test_*.py" -v`
 - **Output:** `Ran 14 tests in 0.012s` — `OK` (8 fixture tests + 6 Migration 0001 contract tests passed; 0 failed, 0 skipped).
-- **Scope / Known Gaps:** Confirms Migration 0001 DDL invariants (`ENABLE/FORCE ROW LEVEL SECURITY`, composite `(org_id, id)` FKs, `audit_events` `REVOKE` + `BEFORE UPDATE OR DELETE` trigger, `SECURITY DEFINER` `SET search_path = pg_catalog, public`, and `accept_invitation` server-side `sha256` + expiry/revocation/consumption checks). Live PostgreSQL execution of `tests/db/test_t01_rls.sql` (`T01`) has **not** run locally and remains required before marking `T01` passed or proceeding to Migrations 0002–0004.
+### Run 3 — GitHub Actions CI #1 Live PostgreSQL 16 `T01` Verification (2026-12-13)
+- **Environment:** GitHub Actions `ubuntu-latest`, PostgreSQL 16 service container, Python 3.12 (`https://github.com/SAkula-12/Pantry-Operations/actions`)
+- **Commit SHA:** `68829cd`
+- **Jobs & Output:**
+  - `PostgreSQL T01 Tenant Isolation & RLS`: **PASSED (20s)** (`psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t01_rls.sql`)
+  - `Engine & Deterministic Fixtures`: **PASSED (27s)**
+  - `Web Lint & Typecheck`: **FAILED (10s)** — `actions/setup-node@v4` failed resolving `apps/web/package-lock.json` for npm cache (fixed in subsequent commit).
+
+### Run 4 — Migrations 0002–0004 Local Static Contract Verification (2026-12-13)
+- **Environment:** Windows, Python 3.15.2 (offline stdlib `unittest`)
+- **Commit SHA:** `uncommitted` (prior to G1 Migrations 0002–0004 commit)
+- **Command:** `python -m unittest discover -s services/engine/tests -p "test_*.py" -v`
+- **Output:** `Ran 18 tests in 0.054s` — `OK` (8 fixture tests + 6 Migration 0001 contract tests + 4 Migrations 0002–0004 contract tests passed; 0 failed, 0 skipped).
+- **Scope / Known Gaps:** Live PostgreSQL 16 verification of `T02`–`T06` (`tests/db/test_t02_t06_g1.sql`) is queued for GitHub Actions `postgres-g1` on push.

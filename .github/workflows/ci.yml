@@ -35,8 +35,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: apps/web/package-lock.json
       - name: Install dependencies (when lockfile exists) or skip
         run: |
           if [ -f package-lock.json ]; then
@@ -47,8 +45,8 @@ jobs:
             echo "package-lock.json not yet generated (G0 baseline); skipping npm ci."
           fi
 
-  postgres-t01:
-    name: PostgreSQL T01 Tenant Isolation & RLS
+  postgres-g1:
+    name: PostgreSQL G1 Suite (T01-T06)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -71,3 +69,8 @@ jobs:
           PGPASSWORD: postgres_ci_password
         run: |
           psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t01_rls.sql
+      - name: Run T02-T06 G1 Data Foundation SQL suite
+        env:
+          PGPASSWORD: postgres_ci_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t02_t06_g1.sql
