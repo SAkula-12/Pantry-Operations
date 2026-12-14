@@ -35,6 +35,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Run web unit tests (safe CSV)
+        run: node --test tests/csv.test.ts
       - name: Install dependencies (when lockfile exists) or skip
         run: |
           if [ -f package-lock.json ]; then
@@ -79,3 +81,8 @@ jobs:
           PGPASSWORD: postgres_ci_password
         run: |
           psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql
+      - name: Run T13 Reporting & Audit SQL suite
+        env:
+          PGPASSWORD: postgres_ci_password
+        run: |
+          psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t13_reports_audit.sql
