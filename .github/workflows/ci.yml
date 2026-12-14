@@ -42,6 +42,7 @@ jobs:
           npm run typecheck
           npm run lint
           npm run build
+          node --test tests/t14_e2e_smoke.mjs
           npm audit --audit-level=high
 
   postgres-g1-g3:
