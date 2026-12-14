@@ -206,7 +206,7 @@ BEGIN
         RAISE EXCEPTION 'T12 FAIL: Reconciliation succeeded on safety-invalidated event';
     END IF;
 
-    -- T11: Release hold as admin, approve new run for event_2, reconcile actual=8 (2 released)
+    -- T11: Release hold as admin, approve new run for event_2 (revision is now 4 after safety invalidation), reconcile actual=8 (2 released)
     PERFORM public.set_lot_eligibility(v_org, v_lot_10, 'eligible'::public.eligibility_status_enum, 'Cleared after inspection', '2027-06-01T23:59:59Z');
     v_run_2 := public.record_allocation_run(
         v_org, v_evt_2, v_pol, 'confirmed', 'confirmed', 'ortools-cpsat-lex-v0.1.0', 'optimal',
@@ -216,7 +216,7 @@ BEGIN
             'quantity_base', 10, 'mapped_quantity', 10, 'is_substitution', false
         ))
     );
-    PERFORM public.approve_allocation_run(v_org, v_evt_2, v_run_2, 3);
+    PERFORM public.approve_allocation_run(v_org, v_evt_2, v_run_2, 4);
 
     -- Actual > reserved (11 > 10) must fail
     v_caught := false;
