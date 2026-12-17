@@ -13,7 +13,7 @@
 | `G1` | Data foundation (Supabase schema, RLS, composite FKs, RBAC, ledger, CSV import, `T01`–`T04`, `T06`) | Complete (DB foundation) | 2026-12-13 | `fca7823` | `postgres-g1` (`T01`–`T06` + `ADV-07`, `ADV-09`), `fixtures-and-engine`, and `web-checks` all PASSED in GitHub Actions CI. |
 | `G2` | Planning (events, timezones, forecast fallback, CP-SAT solver, `T05`, `T07`–`T09`) | Complete | 2026-12-14 | `80e9e9f` | `T05`, `T07`, `T08`, `T09` all PASSED across Python `pytest` and PostgreSQL 16 CI #5. |
 | `G3` | Execution (atomic approval, cancel, safety invalidation, reconciliation, reports/audit, `T10`–`T13`) | Complete | 2026-12-14 | `e928dbb` | `T10`–`T13` all PASSED across PostgreSQL 16 (`postgres-g1-g3`) and `csv.test.ts` (`web-checks`) in CI #6. |
-| `G4` | Pilot-ready software (hosted synthetic demo, security scan, backup/restore drill, `T14`) | Software verified (pending G5 host restore drill) | 2026-12-14 | `5895037` + G4 smoke | `T01`–`T13` passed in CI; `T14` SSR/a11y/security smoke + `npm audit` (0 vulns) passed; live real-data use remains blocked until G5 partner authorization & target-host restore drill. |
+| `G4` | Pilot-ready software (hosted synthetic demo, security scan, backup/restore drill, `T14`) | Software P0 verified (pending hosting approval & restore drill) | 2026-12-17 | `babf37d` | All P0 acceptance tests `T01`–`T14` verified in CI #8; hosting deployment & isolated restore drill pending founder hosting approval; live real-data use blocked until G5. |
 | `G5` | Authorized pilot (partner sign-off, food safety policy, shadow mode) | Not started | — | — | Requires external partner authorization |
 
 ---
@@ -35,7 +35,7 @@
 | `T11` | PASSED | 2026-12-14 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql` (CI #5, `80e9e9f`) | `postgres-g1-g3` PASSED (cancel release once, `10 -> 8 -> 2` reconciliation, retry idempotency). |
 | `T12` | PASSED | 2026-12-14 | `psql -h 127.0.0.1 -U postgres -d pantryopt_test -v ON_ERROR_STOP=1 -f tests/db/test_t07_t10_t12_g2_g3.sql` (CI #5, `80e9e9f`) | `postgres-g1-g3` PASSED (post-approval hold invalidates run, releases reservations, blocks reconciliation). |
 | `T13` | PASSED | 2026-12-14 | `psql ... -f tests/db/test_t13_reports_audit.sql` & `node --test tests/csv.test.ts` (CI #6, `e928dbb`) | `postgres-g1-g3` (`T13` unit separation & admin audit) and `web-checks` (`csv.test.ts`) PASSED. |
-| `T14` | PASSED (SSR/a11y/security smoke) | 2026-12-14 | `node --test tests/t14_e2e_smoke.mjs`, `npm audit --audit-level=high` | Live Next.js SSR, `SYNTHETIC DEMO DATA` banner, skip link, `focus-visible` & `overflow-x-auto`, `401` auth guard, and `0` npm vulnerabilities PASSED; target-host restore drill & G5 sign-off remain required before real data. |
+| `T14` | PASSED | 2026-12-17 | `node --test tests/t14_e2e_smoke.mjs`, `npm run build`, `npm audit --audit-level=high` (CI #8, `babf37d`) | All P0 checks (`postgres-g1-g3`, `fixtures-and-engine`, `web-checks` including `t14_e2e_smoke.mjs` & `npm audit` 0 vulns) PASSED in CI #8; hosting & restore drill pending founder approval. |
 
 ---
 
@@ -135,3 +135,12 @@
   - `npm.cmd run typecheck` & `npm.cmd run lint`: **PASSED** (0 errors)
   - `python -m unittest discover -s services/engine/tests -p "test_*.py" -v`: **30 passed, 8 skipped** (`ortools`/`fastapi` run in CI)
 - **Gate Boundary:** Real-data operation remains **blocked** until Gate G5 (partner authorization, food safety policy approval, and verified backup/restore drill on the target host per [docs/OPERATIONS.md](./OPERATIONS.md)).
+
+### Run 13 — GitHub Actions CI #8 Full P0 Acceptance Verification (`T01`–`T14`) (2026-12-17)
+- **Environment:** GitHub Actions `ubuntu-latest`, PostgreSQL 16, Python 3.12, Node 22 (`https://github.com/SAkula-12/Pantry-Operations/actions`)
+- **Commit SHA:** `babf37d`
+- **Jobs & Output:**
+  - `postgres-g1-g3` (`T01`–`T07`, `T10`–`T13`): **PASSED**
+  - `fixtures-and-engine` (`T08`, `T09` + migration contract tests): **PASSED**
+  - `web-checks` (`unit tests`, `t14_e2e_smoke.mjs`, `typecheck`, `lint`, `build`, `npm audit`): **PASSED**
+- **Release Gate Status:** Software P0 verification (`T01`–`T14`) is complete. Hosting deployment and the isolated backup/restore drill remain pending founder hosting approval; live real-data use remains blocked until Gate G5.
