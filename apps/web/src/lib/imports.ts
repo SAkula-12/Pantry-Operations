@@ -1,4 +1,12 @@
 import { createHash } from "node:crypto";
+import {
+  analyzeMessyInventoryCsv,
+  type ColumnMappingItem,
+  type PantryOptField,
+  type SmartCsvPreviewResult,
+  type SmartImportAnswers,
+  splitCsvLine,
+} from "./csv-smart-mapper.ts";
 
 export const MAX_CSV_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_CSV_ROWS = 10000;
@@ -49,30 +57,6 @@ export interface InventoryCsvPreviewResult {
   totalRows: number;
   validRows: InventoryCsvPreviewRow[];
   errors: InventoryCsvRowError[];
-}
-
-function splitCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      fields.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  fields.push(cur.trim());
-  return fields;
 }
 
 export function previewInventoryCsv(rawCsv: string): InventoryCsvPreviewResult {
@@ -199,4 +183,99 @@ export function previewInventoryCsv(rawCsv: string): InventoryCsvPreviewResult {
   }
 
   return { contentHash, totalRows: dataLines.length, validRows, errors };
+}
+
+interface LlmSchemaResponse {
+  mappings?: Array<{ csvHeader: string; targetField: PantryOptField | null; confidence: number; reason: string }>;
+  warnings?: string[];
+}
+
+async function tryLlmHeaderMapping(
+  headers: string[],
+  sampleRows: string[][]
+): Promise<LlmSchemaResponse | null> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+
+  const promptPayload = {
+    headers,
+    sampleRows: sampleRows.slice(0, 5),
+    allowedTargetFields: [
+      "external_id",
+      "product_name",
+      "category",
+      "quantity",
+      "unit",
+      "label_date",
+      "date_type",
+      "received_date",
+      "storage_class",
+      "notes",
+    ],
+  };
+
+  try {
+    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-4o-mini",
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              "Map pantry inventory CSV headers to allowedTargetFields. Return strict JSON: { mappings: [{ csvHeader, targetField, confidence, reason }], clarifyingQuestions: [], warnings: [] }. Never invent data.",
+          },
+          { role: "user", content: JSON.stringify(promptPayload) },
+        ],
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const text = data.choices?.[0]?.message?.content;
+    if (!text) return null;
+    return JSON.parse(text) as LlmSchemaResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function smartPreviewInventoryCsv(
+  rawCsv: string,
+  answers: SmartImportAnswers = {},
+  useAi = false
+): Promise<SmartCsvPreviewResult & { contentHash: string; aiUsed: boolean }> {
+  const byteLen = Buffer.byteLength(rawCsv, "utf8");
+  if (byteLen > MAX_CSV_BYTES) {
+    throw new Error(`CSV exceeds 5 MB limit (${byteLen} bytes)`);
+  }
+  const contentHash = createHash("sha256").update(rawCsv, "utf8").digest("hex");
+
+  // Run deterministic heuristic & PII guard first
+  const base = analyzeMessyInventoryCsv(rawCsv, answers);
+  let llmMappings: ColumnMappingItem[] | undefined;
+  let aiUsed = false;
+
+  if (useAi && process.env.OPENAI_API_KEY && base.headers.length > 0) {
+    const llmRes = await tryLlmHeaderMapping(base.headers, base.sampleRows);
+    if (llmRes?.mappings) {
+      llmMappings = llmRes.mappings;
+      aiUsed = true;
+    }
+  }
+
+  const finalResult = llmMappings
+    ? analyzeMessyInventoryCsv(rawCsv, answers, llmMappings)
+    : base;
+
+  return {
+    ...finalResult,
+    contentHash,
+    aiUsed,
+  };
 }

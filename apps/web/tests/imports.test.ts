@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { analyzeMessyInventoryCsv } from "../src/lib/csv-smart-mapper.ts";
 import { previewInventoryCsv } from "../src/lib/imports.ts";
 
 test("previewInventoryCsv parses valid rows and computes deterministic hash", () => {
@@ -30,4 +31,52 @@ test("previewInventoryCsv blocks invalid quantity/date and rejects PII headers",
 
   const piiCsv = "external_id,recipient_name,quantity\nEXT-1,Jane Doe,5";
   assert.throws(() => previewInventoryCsv(piiCsv), /Forbidden beneficiary PII column/);
+});
+
+test("analyzeMessyInventoryCsv auto-maps messy headers and triggers clarifying questions for missing units/dates", () => {
+  const messyCsv = [
+    "SKU,Item,Cat,Qty,UOM,Best By,Storage",
+    "SKU-101,Canned Beans,protein,24,cans,2027-03-15,ambient",
+    "SKU-102,Brown Rice,grains,12,,01/30/2027,ambient",
+    "SKU-103,Mixed Soup,canned_goods,8,cans,,ambient",
+  ].join("\n");
+
+  const firstPass = analyzeMessyInventoryCsv(messyCsv);
+  assert.equal(firstPass.canCommit, false);
+  assert.equal(firstPass.mappings.find((m) => m.csvHeader === "SKU")?.targetField, "external_id");
+  assert.equal(firstPass.mappings.find((m) => m.csvHeader === "Item")?.targetField, "product_name");
+  assert.equal(firstPass.mappings.find((m) => m.csvHeader === "Qty")?.targetField, "quantity");
+  assert.equal(firstPass.mappings.find((m) => m.csvHeader === "UOM")?.targetField, "unit");
+  assert.equal(firstPass.mappings.find((m) => m.csvHeader === "Best By")?.targetField, "label_date");
+
+  assert.ok(firstPass.clarifyingQuestions.some((q) => q.kind === "unit_default"));
+  assert.ok(firstPass.clarifyingQuestions.some((q) => q.kind === "missing_date_hold"));
+
+  // Once user answers missing unit & confirms HOLD for missing date, batch becomes committable
+  const resolved = analyzeMessyInventoryCsv(messyCsv, {
+    defaultUnit: "pack",
+    confirmMissingDatesOnHold: true,
+  });
+  assert.equal(resolved.canCommit, true);
+  assert.equal(resolved.holdCount, 1);
+  assert.equal(resolved.parsedRows[1].unit, "pack");
+  assert.equal(resolved.parsedRows[1].label_date, "2027-01-30");
+  assert.equal(resolved.parsedRows[2].label_date, null);
+  assert.equal(resolved.parsedRows[2].eligibility_status, "hold");
+});
+
+test("analyzeMessyInventoryCsv detects ambiguous duplicate columns and rejects PII", () => {
+  const ambiguousCsv = [
+    "Item,Desc,Count,Best By",
+    "Beans,Black Beans 15oz,10,2027-05-01",
+  ].join("\n");
+
+  const res = analyzeMessyInventoryCsv(ambiguousCsv);
+  assert.equal(res.canCommit, false);
+  assert.ok(res.clarifyingQuestions.some((q) => q.kind === "column_select" && q.targetField === "product_name"));
+
+  assert.throws(
+    () => analyzeMessyInventoryCsv("Item,Client Address,Qty\nBeans,123 Main St,5"),
+    /Forbidden beneficiary PII column/
+  );
 });

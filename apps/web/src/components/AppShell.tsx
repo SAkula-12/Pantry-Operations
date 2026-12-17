@@ -61,10 +61,11 @@ export function AppShell({
           <nav aria-label="Primary" className="flex flex-wrap gap-1">
             {navItems.map((item) => {
               const active = pathname === item.href;
+              const targetHref = isSyntheticDemo ? `${item.href}?demo=1` : item.href;
               return (
                 <Link
                   key={item.href}
-                  href={item.href}
+                  href={targetHref}
                   aria-current={active ? "page" : undefined}
                   className={`rounded px-3 py-1.5 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
                     active

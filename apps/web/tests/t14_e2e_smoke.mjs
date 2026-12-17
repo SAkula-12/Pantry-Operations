@@ -96,7 +96,13 @@ test("T14 live Next.js SSR, SYNTHETIC DEMO banner, accessibility landmarks & 401
     assert.match(demoHtml, /id="main-content"/);
     assert.match(demoHtml, /aria-label="Primary"/);
 
-    // 3. All workspace routes return 200
+    // 3. All workspace routes return 200 (and inventory?demo=1 renders Upload CSV + SYNTHETIC DEMO)
+    const invDemoResp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/inventory?demo=1`);
+    assert.equal(invDemoResp.status, 200);
+    const invDemoHtml = await invDemoResp.text();
+    assert.match(invDemoHtml, /SYNTHETIC DEMO DATA/);
+    assert.match(invDemoHtml, /Upload CSV/);
+
     for (const route of ["inventory", "events", "reports", "settings"]) {
       const resp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/${route}`);
       assert.equal(resp.status, 200, `Expected 200 for ${route}`);

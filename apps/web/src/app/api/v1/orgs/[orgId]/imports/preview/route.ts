@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveOrgAuth } from "@/lib/auth";
+import type { SmartImportAnswers } from "@/lib/csv-smart-mapper";
 import { apiError, newRequestId } from "@/lib/errors";
-import { previewInventoryCsv } from "@/lib/imports";
+import { smartPreviewInventoryCsv } from "@/lib/imports";
 
 export async function POST(
   req: NextRequest,
@@ -11,19 +12,33 @@ export async function POST(
   const { orgId } = await params;
   const auth = await resolveOrgAuth(req, orgId, ["admin", "operator"]);
   if (!auth.ctx) {
-    return apiError(auth.status, auth.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN", auth.message, requestId);
+    return apiError(
+      auth.status,
+      auth.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      auth.message,
+      requestId
+    );
   }
 
-  const body = (await req.json().catch(() => null)) as { csvText?: string } | null;
+  const body = (await req.json().catch(() => null)) as {
+    csvText?: string;
+    answers?: SmartImportAnswers;
+    useAi?: boolean;
+  } | null;
+
   if (!body?.csvText) {
     return apiError(422, "VALIDATION_ERROR", "csvText is required for preview", requestId);
   }
 
   try {
-    const preview = previewInventoryCsv(body.csvText);
+    const preview = await smartPreviewInventoryCsv(
+      body.csvText,
+      body.answers ?? {},
+      Boolean(body.useAi)
+    );
     return NextResponse.json({
       previewOnly: true,
-      valid: preview.errors.length === 0,
+      valid: preview.canCommit,
       ...preview,
       requestId,
     });
