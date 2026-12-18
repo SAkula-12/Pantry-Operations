@@ -52,12 +52,21 @@ test("analyzeMessyInventoryCsv auto-maps messy headers and triggers clarifying q
   assert.ok(firstPass.clarifyingQuestions.some((q) => q.kind === "unit_default"));
   assert.ok(firstPass.clarifyingQuestions.some((q) => q.kind === "missing_date_hold"));
 
+  // Answering only defaultUnit leaves missing_date_hold unanswered and canCommit false
+  const unitOnly = analyzeMessyInventoryCsv(messyCsv, { defaultUnit: "pack" });
+  assert.equal(unitOnly.canCommit, false);
+  const unitQ = unitOnly.clarifyingQuestions.find((q) => q.kind === "unit_default");
+  const holdQ = unitOnly.clarifyingQuestions.find((q) => q.kind === "missing_date_hold");
+  assert.equal(unitQ?.answered, true);
+  assert.equal(holdQ?.answered, false);
+
   // Once user answers missing unit & confirms HOLD for missing date, batch becomes committable
   const resolved = analyzeMessyInventoryCsv(messyCsv, {
     defaultUnit: "pack",
     confirmMissingDatesOnHold: true,
   });
   assert.equal(resolved.canCommit, true);
+  assert.ok(resolved.clarifyingQuestions.every((q) => q.answered));
   assert.equal(resolved.holdCount, 1);
   assert.equal(resolved.parsedRows[1].unit, "pack");
   assert.equal(resolved.parsedRows[1].label_date, "2027-01-30");
@@ -79,4 +88,20 @@ test("analyzeMessyInventoryCsv detects ambiguous duplicate columns and rejects P
     () => analyzeMessyInventoryCsv("Item,Client Address,Qty\nBeans,123 Main St,5"),
     /Forbidden beneficiary PII column/
   );
+});
+
+test("analyzeMessyInventoryCsv rejects invalid calendar dates and accepts bottle/carton/Exp", () => {
+  const csv = [
+    "SKU,Item,Cat,Qty,UOM,Exp",
+    "SKU-201,Whole Milk,dairy,6,cartons,2027-02-28",
+    "SKU-202,Bad Date,dairy,4,bottles,2027-02-31",
+  ].join("\n");
+
+  const res = analyzeMessyInventoryCsv(csv);
+  assert.equal(res.parsedRows[0].unit, "carton");
+  assert.equal(res.parsedRows[0].date_type, "use_by");
+  assert.equal(res.parsedRows[0].eligibility_status, "pending_review");
+  assert.equal(res.parsedRows[1].unit, "bottle");
+  assert.equal(res.parsedRows[1].label_date, null);
+  assert.equal(res.parsedRows[1].eligibility_status, "hold");
 });

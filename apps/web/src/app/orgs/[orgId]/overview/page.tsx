@@ -7,6 +7,7 @@ import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
 import { ToastBanner, createToast, type ToastMessage } from "@/components/Toast";
 import {
+  applyDemoLotSafetyChange,
   createInitialDemoState,
   isExpiringWithinDays,
   isoDaysFromNow,
@@ -28,6 +29,8 @@ interface UnitSummaryRow {
 interface LotRow {
   lot_id: string;
   lot_code: string;
+  product_name?: string;
+  unit?: string;
   eligibility_status: string;
   approved_cutoff_at: string | null;
   on_hand: number;
@@ -60,8 +63,11 @@ function summarizeDemoUnits(lots: DemoLot[]): UnitSummaryRow[] {
     };
     cur.on_hand_total += l.on_hand;
     cur.reserved_total += l.reserved;
-    if (l.eligibility_status === "eligible") cur.eligible_available_total += l.allocatable;
-    if (l.eligibility_status === "hold") cur.held_total += l.on_hand;
+    if (l.eligibility_status === "eligible") {
+      cur.eligible_available_total += l.allocatable;
+    } else if (l.eligibility_status === "hold" || l.eligibility_status === "pending_review") {
+      cur.held_total += Math.max(0, l.on_hand - l.reserved);
+    }
     map.set(key, cur);
   }
   return Array.from(map.values());
@@ -140,61 +146,92 @@ export default function OverviewPage() {
     setToast(createToast("info", "Demo sandbox reset to initial state."));
   }
 
-  async function handleReleaseHold(lotId: string) {
+  async function handleReleaseHold(lot: LotRow) {
     if (isDemo) {
-      const demo = loadDemoState();
-      const updatedLots = demo.lots.map((l) =>
-        l.lot_id === lotId
-          ? {
-              ...l,
-              eligibility_status: "eligible" as const,
-              approved_cutoff_at: l.approved_cutoff_at ?? isoDaysFromNow(10),
-              allocatable: Math.max(0, l.on_hand - l.reserved),
-            }
-          : l
+      const next = applyDemoLotSafetyChange(
+        loadDemoState(),
+        lot.lot_id,
+        "eligible",
+        "Reviewed and approved from Overview triage"
       );
-      saveDemoState({ ...demo, lots: updatedLots });
-      setLots(updatedLots);
-      setUnits(summarizeDemoUnits(updatedLots));
-      setToast(createToast("success", "Lot released from Safety HOLD and marked Eligible."));
+      saveDemoState(next);
+      setLots(next.lots);
+      setEvents(next.events);
+      setUnits(summarizeDemoUnits(next.lots));
+      setToast(
+        createToast(
+          "success",
+          `${lot.lot_code} released from Safety HOLD with 14-day approved cutoff.`
+        )
+      );
       return;
     }
 
-    const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${lotId}/eligibility`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        eligibilityStatus: "eligible",
-        reason: "Cleared from Overview triage panel",
-        approvedCutoffAt: isoDaysFromNow(7),
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setToast(createToast("error", data.message ?? "Admin role required to release hold."));
-      return;
+    try {
+      const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${lot.lot_id}/eligibility`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eligibilityStatus: "eligible",
+          reason: "Cleared from Overview triage panel",
+          approvedCutoffAt: isoDaysFromNow(7),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setToast(createToast("error", data.message ?? "Admin role required to release hold."));
+        return;
+      }
+      const [repResp, lotResp] = await Promise.all([
+        fetch(`/api/v1/orgs/${orgId}/reports`),
+        fetch(`/api/v1/orgs/${orgId}/lots`),
+      ]);
+      if (repResp.ok) {
+        const repData = await repResp.json();
+        setUnits(repData.inventoryByUnit ?? []);
+      }
+      if (lotResp.ok) {
+        const lotData = await lotResp.json();
+        setLots(lotData.lots ?? []);
+      }
+      setToast(createToast("success", `${lot.lot_code} released from Safety HOLD.`));
+    } catch {
+      setToast(createToast("error", "Network error while releasing safety hold."));
     }
-    setLots((prev) => prev.map((l) => (l.lot_id === lotId ? { ...l, eligibility_status: "eligible" } : l)));
-    setToast(createToast("success", "Lot released from Safety HOLD."));
   }
 
   function handlePrioritizeExpiring(lotId: string) {
     if (isDemo) {
       const demo = loadDemoState();
-      const updatedLots = demo.lots.map((l) => (l.lot_id === lotId ? { ...l, prioritized: true } : l));
+      const target = demo.lots.find((l) => l.lot_id === lotId);
+      const nextPrioritized = !target?.prioritized;
+      const updatedLots = demo.lots.map((l) =>
+        l.lot_id === lotId ? { ...l, prioritized: nextPrioritized } : l
+      );
       saveDemoState({ ...demo, lots: updatedLots });
       setLots(updatedLots);
+      setToast(
+        createToast(
+          "info",
+          nextPrioritized
+            ? `${target?.lot_code ?? "Lot"} prioritized for earliest FEFO pick.`
+            : `Removed FEFO priority flag on ${target?.lot_code ?? "lot"}.`
+        )
+      );
+      return;
     }
-    setToast(createToast("info", "Lot prioritized for earliest FEFO distribution."));
+    setToast(createToast("info", "FEFO automatically prioritizes earliest cutoff lots during planning."));
   }
 
-  const heldLots = lots.filter((l) => l.eligibility_status === "hold" || l.eligibility_status === "pending_review");
+  const heldLots = lots.filter(
+    (l) => l.eligibility_status === "hold" || l.eligibility_status === "pending_review"
+  );
   const expiringLots = lots.filter(
     (l) => l.eligibility_status === "eligible" && isExpiringWithinDays(l.approved_cutoff_at, 7)
   );
 
   const hasStock = lots.some((l) => l.eligibility_status === "eligible" && l.on_hand > 0);
-  const hasEvent = events.length > 0;
+  const hasEvent = events.some((e) => e.status !== "canceled");
   const hasApproved = events.some((e) => e.status === "approved" || e.status === "completed");
   const hasCompleted = events.some((e) => e.status === "completed");
 
@@ -211,7 +248,7 @@ export default function OverviewPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-xl font-bold text-slate-900">Operations Overview</h1>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Link
               href={`/orgs/${orgId}/inventory${suffix}`}
               className="rounded border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
@@ -247,7 +284,7 @@ export default function OverviewPage() {
                     <span className="mr-1.5 font-bold">{step.num}.</span>
                     {step.title}
                   </span>
-                  <span className="text-xs font-semibold">{step.done ? "Done" : "Next →"}</span>
+                  <span className="shrink-0 text-xs font-semibold">{step.done ? "Done" : "Next →"}</span>
                 </Link>
               </li>
             ))}
@@ -277,41 +314,45 @@ export default function OverviewPage() {
                   {heldLots.map((lot) => (
                     <div
                       key={lot.lot_id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-white p-3 text-sm"
+                      className="flex items-center justify-between gap-3 rounded border border-amber-200 bg-white p-3 text-sm"
                     >
-                      <div>
-                        <div className="font-semibold text-slate-900">{lot.lot_code}</div>
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-900">
+                          {lot.product_name ?? lot.lot_code}
+                        </div>
                         <div className="text-xs text-slate-600">
-                          {lot.on_hand} on hand • Safety HOLD / Review needed
+                          {lot.lot_code} • {lot.on_hand} {lot.unit ?? ""} on hand • Safety HOLD
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => void handleReleaseHold(lot.lot_id)}
-                        className="min-h-[36px] rounded bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+                        onClick={() => void handleReleaseHold(lot)}
+                        className="min-h-[36px] shrink-0 rounded bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
                       >
-                        Review / Release
+                        Approve & Release
                       </button>
                     </div>
                   ))}
                   {expiringLots.map((lot) => (
                     <div
                       key={`exp-${lot.lot_id}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-orange-200 bg-white p-3 text-sm"
+                      className="flex items-center justify-between gap-3 rounded border border-orange-200 bg-white p-3 text-sm"
                     >
-                      <div>
-                        <div className="flex items-center gap-2 font-semibold text-slate-900">
-                          <span>{lot.lot_code}</span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                          <span>{lot.product_name ?? lot.lot_code}</span>
                           <StatusBadge status="expiring_soon" />
                         </div>
                         <div className="text-xs text-slate-600">
-                          {lot.allocatable} available • Cutoff {lot.approved_cutoff_at?.slice(0, 10)}
+                          {lot.lot_code} • {lot.allocatable} {lot.unit ?? ""} available • Cutoff{" "}
+                          {lot.approved_cutoff_at?.slice(0, 10)}
                         </div>
                       </div>
                       <button
                         type="button"
+                        aria-pressed={Boolean(lot.prioritized)}
                         onClick={() => handlePrioritizeExpiring(lot.lot_id)}
-                        className="min-h-[36px] rounded border border-orange-400 bg-orange-50 px-3 py-1 text-xs font-semibold text-orange-950 hover:bg-orange-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-700"
+                        className="min-h-[36px] shrink-0 rounded border border-orange-400 bg-orange-50 px-3 py-1 text-xs font-semibold text-orange-950 hover:bg-orange-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-700"
                       >
                         {lot.prioritized ? "Prioritized ✓" : "Prioritize FEFO"}
                       </button>
@@ -340,7 +381,7 @@ export default function OverviewPage() {
                         <th scope="col" className="py-2 pr-4">On-Hand</th>
                         <th scope="col" className="py-2 pr-4">Reserved</th>
                         <th scope="col" className="py-2 pr-4">Eligible Available</th>
-                        <th scope="col" className="py-2">On Hold</th>
+                        <th scope="col" className="py-2">Hold / Review</th>
                       </tr>
                     </thead>
                     <tbody>

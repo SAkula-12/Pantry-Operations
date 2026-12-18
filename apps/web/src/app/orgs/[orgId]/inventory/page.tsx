@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams, useSearchParams } from "next/navigation";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -13,6 +13,10 @@ import {
   type SmartImportAnswers,
 } from "@/lib/csv-smart-mapper";
 import {
+  appendDemoAudit,
+  applyDemoLotSafetyChange,
+  computeDynamicShortageCoaching,
+  createInitialDemoState,
   isExpiringWithinDays,
   isoDaysFromNow,
   loadDemoState,
@@ -59,11 +63,23 @@ const FIELD_OPTIONS: Array<{ value: PantryOptField | ""; label: string }> = [
   { value: "notes", label: "Notes" },
 ];
 
-const UNIT_CHIPS = ["can", "box", "lb", "bag", "bottle", "pack"];
-const CATEGORY_CHIPS = ["protein", "grains", "canned_goods", "produce", "dairy"];
+const UNIT_CHIPS = ["can", "box", "lb", "bag", "bottle", "carton", "pack"];
+const CATEGORY_CHIPS = [
+  { id: "protein", label: "Protein" },
+  { id: "grains", label: "Grains" },
+  { id: "canned_goods", label: "Canned Goods" },
+  { id: "produce", label: "Produce" },
+  { id: "dairy", label: "Dairy" },
+];
+
+const ZONE_LABELS: Record<StorageZone, string> = {
+  ambient: "Dry (Ambient)",
+  refrigerated: "Refrigerated",
+  frozen: "Frozen",
+};
 
 function defaultCutoffIso(): string {
-  return new Date(Date.now() + 7 * 86400_000).toISOString();
+  return isoDaysFromNow(7);
 }
 
 export default function InventoryPage() {
@@ -71,7 +87,9 @@ export default function InventoryPage() {
   const searchParams = useSearchParams();
   const isDemo = searchParams.get("demo") === "1";
 
-  const [lots, setLots] = useState<LotRow[]>([]);
+  const [lots, setLots] = useState<LotRow[]>(() =>
+    isDemo ? createInitialDemoState().lots : []
+  );
   const [loading, setLoading] = useState(!isDemo);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -89,6 +107,7 @@ export default function InventoryPage() {
   const [qrStorage, setQrStorage] = useState<StorageZone>("ambient");
   const [qrNoDate, setQrNoDate] = useState(false);
   const [qrExpDate, setQrExpDate] = useState("2027-03-01");
+  const qrInputRef = useRef<HTMLInputElement | null>(null);
 
   // Discard Confirmation
   const [discardTarget, setDiscardTarget] = useState<LotRow | null>(null);
@@ -147,6 +166,16 @@ export default function InventoryPage() {
     };
   }, [orgId, isDemo]);
 
+  useEffect(() => {
+    if (!quickOpen) return;
+    qrInputRef.current?.focus();
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setQuickOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [quickOpen]);
+
   function notify(kind: ToastMessage["kind"], text: string) {
     setToast(createToast(kind, text));
   }
@@ -157,6 +186,10 @@ export default function InventoryPage() {
 
     if (isDemo) {
       const demo = loadDemoState();
+      const cutoffIso = qrNoDate ? null : `${qrExpDate}T23:59:59Z`;
+      const isPast = cutoffIso ? new Date(cutoffIso).getTime() <= Date.now() : false;
+      const effectiveStatus = qrNoDate || isPast ? "hold" : "eligible";
+
       const newLot: DemoLot = {
         lot_id: nextDemoId("demo-qr"),
         lot_code: `${qrProduct.trim().slice(0, 6).toUpperCase().replace(/\s+/g, "")}-${demo.lots.length + 1}`,
@@ -164,55 +197,72 @@ export default function InventoryPage() {
         category: qrCategory,
         unit: qrUnit,
         storage_class: qrStorage,
-        eligibility_status: qrNoDate ? "hold" : "eligible",
-        approved_cutoff_at: qrNoDate ? null : `${qrExpDate}T23:59:59Z`,
+        eligibility_status: effectiveStatus,
+        approved_cutoff_at: effectiveStatus === "eligible" ? cutoffIso : null,
         on_hand: qrQty,
         reserved: 0,
-        allocatable: qrNoDate ? 0 : qrQty,
+        allocatable: effectiveStatus === "eligible" ? qrQty : 0,
         revision: 1,
       };
-      const updated = { ...demo, lots: [newLot, ...demo.lots] };
-      saveDemoState(updated);
-      setLots(updated.lots);
+      const nextLots = [newLot, ...demo.lots];
+      const nextEvents = demo.events.map((ev) =>
+        ev.status === "draft"
+          ? { ...ev, shortage_coaching: computeDynamicShortageCoaching(ev.packing_guide, nextLots).lines }
+          : ev
+      );
+      const nextAudit = appendDemoAudit(
+        demo,
+        "lot.received",
+        "lot",
+        `Quick Receive ${newLot.lot_code} (${qrQty} ${qrUnit} ${newLot.product_name}) → ${effectiveStatus}`
+      );
+      saveDemoState({ lots: nextLots, events: nextEvents, auditEvents: nextAudit });
+      setLots(nextLots);
       setQuickOpen(false);
       setQrProduct("");
       notify(
-        "success",
+        effectiveStatus === "hold" ? "info" : "success",
         qrNoDate
           ? `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} on Safety HOLD (no printed date).`
-          : `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} as Eligible.`
+          : isPast
+            ? `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} on Safety HOLD (past date requires review).`
+            : `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} as Eligible.`
       );
       return;
     }
 
-    const resp = await fetch(`/api/v1/orgs/${orgId}/lots`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": nextDemoId("qr"),
-      },
-      body: JSON.stringify({
-        productId: qrProduct.trim(),
-        lotCode: nextDemoId("QR").slice(0, 12),
-        quantity: qrQty,
-        receivedAt: isoDaysFromNow(0).slice(0, 10),
-        dateType: qrNoDate ? "unknown" : "best_by",
-        labelDate: qrNoDate ? null : qrExpDate,
-        approvedCutoffAt: qrNoDate ? null : `${qrExpDate}T23:59:59Z`,
-        storageClass: qrStorage,
-        eligibilityStatus: qrNoDate ? "hold" : "pending_review",
-        reason: "Quick Receive floor entry",
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      notify("error", data.message ?? "Quick Receive failed (select a valid product UUID in live mode).");
-      return;
+    try {
+      const resp = await fetch(`/api/v1/orgs/${orgId}/lots`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": nextDemoId("qr"),
+        },
+        body: JSON.stringify({
+          productId: qrProduct.trim(),
+          lotCode: nextDemoId("QR").slice(0, 16),
+          quantity: qrQty,
+          receivedAt: isoDaysFromNow(0).slice(0, 10),
+          dateType: qrNoDate ? "unknown" : "best_by",
+          labelDate: qrNoDate ? null : qrExpDate,
+          approvedCutoffAt: qrNoDate ? null : `${qrExpDate}T23:59:59Z`,
+          storageClass: qrStorage,
+          eligibilityStatus: qrNoDate ? "hold" : "pending_review",
+          reason: "Quick Receive floor entry",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        notify("error", data.message ?? "Quick Receive failed (select a valid product UUID in live mode).");
+        return;
+      }
+      setQuickOpen(false);
+      setQrProduct("");
+      notify("success", `Received lot ${data.lotId}.`);
+      await refreshLots();
+    } catch {
+      notify("error", "Network error while receiving stock.");
     }
-    setQuickOpen(false);
-    setQrProduct("");
-    notify("success", `Received lot ${data.lotId}.`);
-    await refreshLots();
   }
 
   const runPreview = useCallback(
@@ -230,7 +280,7 @@ export default function InventoryPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ csvText: text, answers: nextAnswers, useAi: true }),
         });
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
           setError(data.message ?? "CSV preview failed");
           return;
@@ -245,12 +295,16 @@ export default function InventoryPage() {
   );
 
   async function handleFileSelected(file: File) {
-    setFileName(file.name);
-    const text = await file.text();
-    const initialAnswers: SmartImportAnswers = {};
-    setCsvText(text);
-    setAnswers(initialAnswers);
-    await runPreview(text, initialAnswers);
+    try {
+      setFileName(file.name);
+      const text = await file.text();
+      const initialAnswers: SmartImportAnswers = {};
+      setCsvText(text);
+      setAnswers(initialAnswers);
+      await runPreview(text, initialAnswers);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to read CSV file");
+    }
   }
 
   async function handleAnswerChange(updated: SmartImportAnswers) {
@@ -266,28 +320,54 @@ export default function InventoryPage() {
 
     if (isDemo) {
       const demo = loadDemoState();
-      const addedLots: DemoLot[] = previewResult.parsedRows.map((row, idx) => ({
-        lot_id: `demo-import-${demo.lots.length + idx + 1}`,
-        lot_code: row.external_id,
-        product_name: row.product_name,
-        category: row.category,
-        unit: row.unit,
-        storage_class: (["ambient", "refrigerated", "frozen"].includes(row.storage_class)
-          ? row.storage_class
-          : "ambient") as StorageZone,
-        eligibility_status: row.eligibility_status,
-        approved_cutoff_at: row.label_date ? `${row.label_date}T23:59:59Z` : null,
-        on_hand: row.quantity,
-        reserved: 0,
-        allocatable: 0,
-        revision: 1,
-      }));
-      const updated = { ...demo, lots: [...addedLots, ...demo.lots] };
-      saveDemoState(updated);
-      setLots(updated.lots);
+      const existingCodes = new Set(demo.lots.map((l) => l.lot_code));
+      const addedLots: DemoLot[] = [];
+      let skippedDuplicates = 0;
+
+      for (const row of previewResult.parsedRows) {
+        if (existingCodes.has(row.external_id)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        existingCodes.add(row.external_id);
+        addedLots.push({
+          lot_id: nextDemoId("demo-import"),
+          lot_code: row.external_id,
+          product_name: row.product_name,
+          category: row.category,
+          unit: row.unit,
+          storage_class: (["ambient", "refrigerated", "frozen"].includes(row.storage_class)
+            ? row.storage_class
+            : "ambient") as StorageZone,
+          eligibility_status: row.eligibility_status,
+          // PRD §7.2: imported printed label date is not an approved distribution cutoff until admin review
+          approved_cutoff_at: null,
+          on_hand: row.quantity,
+          reserved: 0,
+          allocatable: 0,
+          revision: 1,
+        });
+      }
+
+      const nextLots = [...addedLots, ...demo.lots];
+      const nextEvents = demo.events.map((ev) =>
+        ev.status === "draft"
+          ? { ...ev, shortage_coaching: computeDynamicShortageCoaching(ev.packing_guide, nextLots).lines }
+          : ev
+      );
+      const nextAudit = appendDemoAudit(
+        demo,
+        "import_batch.committed",
+        "import_batch",
+        `Imported ${addedLots.length} lot(s) from ${fileName ?? "CSV"} (${skippedDuplicates} duplicate skipped)`
+      );
+      saveDemoState({ lots: nextLots, events: nextEvents, auditEvents: nextAudit });
+      setLots(nextLots);
       notify(
         "success",
-        `Imported ${addedLots.length} lot(s) (${previewResult.holdCount} placed on Safety HOLD).`
+        `Imported ${addedLots.length} lot(s) (${previewResult.holdCount} on Safety HOLD${
+          skippedDuplicates > 0 ? `, ${skippedDuplicates} exact duplicate(s) skipped idempotently` : ""
+        }).`
       );
       setPreviewResult(null);
       setCsvText("");
@@ -295,65 +375,73 @@ export default function InventoryPage() {
       return;
     }
 
-    const resp = await fetch(`/api/v1/orgs/${orgId}/imports/${contentHash}/commit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        source: fileName ?? "csv_upload",
-        contentHash,
-        rows: previewResult.parsedRows,
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setError(data.message ?? "Import commit failed");
-      return;
+    try {
+      const resp = await fetch(`/api/v1/orgs/${orgId}/imports/${contentHash}/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: fileName ?? "csv_upload",
+          contentHash,
+          rows: previewResult.parsedRows,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setError(data.message ?? "Import commit failed");
+        return;
+      }
+      notify(
+        "success",
+        `Committed import batch (${data.receipt?.inserted_rows ?? previewResult.parsedRows.length} inserted).`
+      );
+      setPreviewResult(null);
+      setCsvText("");
+      setFileName(null);
+      await refreshLots();
+    } catch {
+      notify("error", "Network error while committing CSV import.");
     }
-    notify("success", `Committed import batch (${data.receipt?.inserted_rows ?? previewResult.parsedRows.length} inserted).`);
-    setPreviewResult(null);
-    setCsvText("");
-    setFileName(null);
-    await refreshLots();
   }
 
-  async function handleEligibilityChange(lotId: string, newStatus: "hold" | "eligible") {
+  async function handleEligibilityChange(lot: LotRow, newStatus: "hold" | "eligible") {
     if (isDemo) {
-      const demo = loadDemoState();
-      const updatedLots = demo.lots.map((l) =>
-        l.lot_id === lotId
-          ? {
-              ...l,
-              eligibility_status: newStatus,
-              approved_cutoff_at:
-                newStatus === "eligible" ? l.approved_cutoff_at ?? defaultCutoffIso() : l.approved_cutoff_at,
-              allocatable: newStatus === "eligible" ? Math.max(0, l.on_hand - l.reserved) : 0,
-            }
-          : l
+      const next = applyDemoLotSafetyChange(
+        loadDemoState(),
+        lot.lot_id,
+        newStatus,
+        newStatus === "hold" ? "Placed on Safety HOLD by staff" : "Cleared by coordinator"
       );
-      saveDemoState({ ...demo, lots: updatedLots });
-      setLots(updatedLots);
-      notify("success", `Lot ${lotId} updated to ${newStatus}.`);
+      saveDemoState(next);
+      setLots(next.lots);
+      notify(
+        newStatus === "hold" ? "info" : "success",
+        `${lot.lot_code} (${lot.product_name ?? lot.lot_code}) updated to ${newStatus}.`
+      );
       return;
     }
 
-    const reason = window.prompt(`Reason for setting lot to ${newStatus}:`);
+    const reason = window.prompt(`Reason for setting ${lot.lot_code} to ${newStatus}:`);
     if (!reason) return;
-    const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${lotId}/eligibility`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        eligibilityStatus: newStatus,
-        reason,
-        approvedCutoffAt: newStatus === "eligible" ? defaultCutoffIso() : null,
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      notify("error", data.message ?? "Eligibility update failed");
-      return;
+    try {
+      const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${lot.lot_id}/eligibility`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eligibilityStatus: newStatus,
+          reason,
+          approvedCutoffAt: newStatus === "eligible" ? defaultCutoffIso() : null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        notify("error", data.message ?? "Eligibility update failed");
+        return;
+      }
+      notify("success", `Updated ${lot.lot_code} to ${newStatus}.`);
+      await refreshLots();
+    } catch {
+      notify("error", "Network error while updating lot eligibility.");
     }
-    notify("success", `Updated lot to ${newStatus}.`);
-    await refreshLots();
   }
 
   async function confirmDiscardLot() {
@@ -362,37 +450,46 @@ export default function InventoryPage() {
     setDiscardTarget(null);
 
     if (isDemo) {
-      const demo = loadDemoState();
-      const updatedLots = demo.lots.map((l) =>
-        l.lot_id === target.lot_id
-          ? { ...l, eligibility_status: "discarded" as const, on_hand: 0, allocatable: 0 }
-          : l
+      const next = applyDemoLotSafetyChange(
+        loadDemoState(),
+        target.lot_id,
+        "discarded",
+        "Discarded by staff confirmation"
       );
-      saveDemoState({ ...demo, lots: updatedLots });
-      setLots(updatedLots);
-      notify("info", `Discarded lot ${target.lot_code}.`);
+      saveDemoState(next);
+      setLots(next.lots);
+      notify("info", `Discarded lot ${target.lot_code}. Any affected reservations were released.`);
       return;
     }
 
-    const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${target.lot_id}/movements`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": `discard-${target.lot_id}-${target.revision}`,
-      },
-      body: JSON.stringify({
-        movementType: "discard",
-        signedQuantity: -Math.max(1, target.on_hand),
-        reason: "Staff confirmed discard from Inventory",
-      }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      notify("error", data.message ?? "Discard failed");
+    if (target.on_hand <= 0) {
+      notify("error", "Cannot discard a lot with 0 on-hand stock.");
       return;
     }
-    notify("info", `Discarded lot ${target.lot_code}.`);
-    await refreshLots();
+
+    try {
+      const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${target.lot_id}/movements`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `discard-${target.lot_id}-${target.revision}`,
+        },
+        body: JSON.stringify({
+          movementType: "discard",
+          signedQuantity: -target.on_hand,
+          reason: "Staff confirmed discard from Inventory",
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        notify("error", data.message ?? "Discard failed");
+        return;
+      }
+      notify("info", `Discarded lot ${target.lot_code}.`);
+      await refreshLots();
+    } catch {
+      notify("error", "Network error while discarding lot.");
+    }
   }
 
   const filteredLots = lots.filter((l) => {
@@ -402,8 +499,12 @@ export default function InventoryPage() {
       const hay = `${l.lot_code} ${l.product_name ?? ""} ${l.category ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
-    if (activeFilter === "hold") return l.eligibility_status === "hold" || l.eligibility_status === "pending_review";
-    if (activeFilter === "expiring") return l.eligibility_status === "eligible" && isExpiringWithinDays(l.approved_cutoff_at, 7);
+    if (activeFilter === "hold") {
+      return l.eligibility_status === "hold" || l.eligibility_status === "pending_review";
+    }
+    if (activeFilter === "expiring") {
+      return l.eligibility_status === "eligible" && isExpiringWithinDays(l.approved_cutoff_at, 7);
+    }
     if (activeFilter === "ambient" || activeFilter === "refrigerated" || activeFilter === "frozen") {
       return (l.storage_class ?? "ambient") === activeFilter;
     }
@@ -458,6 +559,7 @@ export default function InventoryPage() {
                   {isDemo ? "Item Name" : "Product ID"}
                 </label>
                 <input
+                  ref={qrInputRef}
                   id="qr-product"
                   type="text"
                   required
@@ -468,25 +570,26 @@ export default function InventoryPage() {
                 />
               </div>
 
-              <div>
-                <span className="block text-xs font-semibold text-slate-700">Category</span>
+              <fieldset>
+                <legend className="block text-xs font-semibold text-slate-700">Category</legend>
                 <div className="mt-1.5 flex flex-wrap gap-2">
                   {CATEGORY_CHIPS.map((cat) => (
                     <button
-                      key={cat}
+                      key={cat.id}
                       type="button"
-                      onClick={() => setQrCategory(cat)}
-                      className={`min-h-[40px] rounded-full border px-3 py-1 text-xs font-medium ${
-                        qrCategory === cat
+                      aria-pressed={qrCategory === cat.id}
+                      onClick={() => setQrCategory(cat.id)}
+                      className={`min-h-[40px] rounded-full border px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
+                        qrCategory === cat.id
                           ? "border-slate-900 bg-slate-900 text-white"
                           : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      {cat.replace("_", " ")}
+                      {cat.label}
                     </button>
                   ))}
                 </div>
-              </div>
+              </fieldset>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -500,24 +603,25 @@ export default function InventoryPage() {
                     required
                     value={qrQty}
                     onChange={(e) => setQrQty(Number(e.target.value))}
-                    className="mt-1 min-h-[44px] w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 min-h-[44px] w-full rounded border border-slate-300 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
                   />
                 </div>
-                <div>
-                  <span className="block text-xs font-semibold text-slate-700">Storage Zone</span>
+                <fieldset>
+                  <legend className="block text-xs font-semibold text-slate-700">Storage Zone</legend>
                   <div className="mt-1 flex gap-1">
                     {(
                       [
                         { id: "ambient", label: "Dry" },
-                        { id: "refrigerated", label: "Fridge" },
+                        { id: "refrigerated", label: "Refrigerated" },
                         { id: "frozen", label: "Frozen" },
                       ] as const
                     ).map((z) => (
                       <button
                         key={z.id}
                         type="button"
+                        aria-pressed={qrStorage === z.id}
                         onClick={() => setQrStorage(z.id)}
-                        className={`min-h-[44px] flex-1 rounded border text-xs font-semibold ${
+                        className={`min-h-[44px] flex-1 rounded border px-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
                           qrStorage === z.id
                             ? "border-slate-900 bg-slate-900 text-white"
                             : "border-slate-300 bg-white text-slate-700"
@@ -527,18 +631,19 @@ export default function InventoryPage() {
                       </button>
                     ))}
                   </div>
-                </div>
+                </fieldset>
               </div>
 
-              <div>
-                <span className="block text-xs font-semibold text-slate-700">Unit</span>
+              <fieldset>
+                <legend className="block text-xs font-semibold text-slate-700">Unit</legend>
                 <div className="mt-1.5 flex flex-wrap gap-2">
                   {UNIT_CHIPS.map((u) => (
                     <button
                       key={u}
                       type="button"
+                      aria-pressed={qrUnit === u}
                       onClick={() => setQrUnit(u)}
-                      className={`min-h-[40px] rounded-full border px-3.5 py-1 text-xs font-medium ${
+                      className={`min-h-[40px] rounded-full border px-3.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
                         qrUnit === u
                           ? "border-slate-900 bg-slate-900 text-white"
                           : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
@@ -548,7 +653,7 @@ export default function InventoryPage() {
                     </button>
                   ))}
                 </div>
-              </div>
+              </fieldset>
 
               <div className="rounded border border-amber-200 bg-amber-50 p-3">
                 <label className="flex min-h-[40px] items-center gap-2 text-xs font-semibold text-amber-950">
@@ -613,7 +718,7 @@ export default function InventoryPage() {
                 Upload CSV (Interactive 3-Step Import)
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Upload messy spreadsheets; PantryOpt auto-maps headers, asks clarifying questions, and flags missing dates for safety HOLD before commit. No beneficiary PII.
+                Upload messy spreadsheets; PantryOpt auto-maps headers, asks clarifying questions, and flags missing dates for Safety HOLD before commit. No beneficiary PII.
               </p>
             </div>
             {isDemo && (
@@ -653,6 +758,7 @@ export default function InventoryPage() {
                 className="sr-only"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = "";
                   if (file) void handleFileSelected(file);
                 }}
               />
@@ -711,91 +817,133 @@ export default function InventoryPage() {
                 </div>
               </div>
 
-              {previewResult.clarifyingQuestions.length > 0 && (
-                <div className="rounded border border-amber-300 bg-amber-50 p-3">
-                  <h3 className="text-sm font-semibold text-amber-950">
-                    Step 2: Clarifying Questions ({previewResult.clarifyingQuestions.length} remaining)
-                  </h3>
-                  <div className="mt-2 space-y-3 text-xs">
-                    {previewResult.clarifyingQuestions.map((q) => (
-                      <div key={q.id} className="rounded border border-amber-200 bg-white p-2.5">
-                        <p className="font-medium text-slate-900">{q.prompt}</p>
-                        {q.kind === "unit_default" && (
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {q.options.map((u) => (
-                              <button
-                                key={u}
-                                type="button"
-                                onClick={() => void handleAnswerChange({ ...answers, defaultUnit: u })}
-                                className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
-                              >
-                                {u}
-                              </button>
-                            ))}
+              {previewResult.clarifyingQuestions.length > 0 && (() => {
+                const remainingCount = previewResult.clarifyingQuestions.filter(
+                  (q) => q.required && !q.answered
+                ).length;
+                return (
+                  <div
+                    className={`rounded border p-3 ${
+                      remainingCount === 0
+                        ? "border-emerald-300 bg-emerald-50/70"
+                        : "border-amber-300 bg-amber-50"
+                    }`}
+                  >
+                    <h3
+                      className={`text-sm font-semibold ${
+                        remainingCount === 0 ? "text-emerald-950" : "text-amber-950"
+                      }`}
+                    >
+                      Step 2: Clarifying Questions (
+                      {remainingCount === 0 ? "All resolved ✓" : `${remainingCount} remaining`})
+                    </h3>
+                    <div className="mt-2 space-y-3 text-xs">
+                      {previewResult.clarifyingQuestions.map((q) => (
+                        <div key={q.id} className="rounded border border-amber-200 bg-white p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-medium text-slate-900">{q.prompt}</p>
+                            {q.answered && (
+                              <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                                Confirmed ✓
+                              </span>
+                            )}
                           </div>
-                        )}
-                        {q.kind === "category_default" && (
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {q.options.map((c) => (
-                              <button
-                                key={c}
-                                type="button"
-                                onClick={() => void handleAnswerChange({ ...answers, defaultCategory: c })}
-                                className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
-                              >
-                                {c}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {q.kind === "missing_date_hold" && (
-                          <label className="mt-2 inline-flex items-center gap-2 font-medium text-amber-950">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(answers.confirmMissingDatesOnHold)}
-                              onChange={(e) =>
-                                void handleAnswerChange({
-                                  ...answers,
-                                  confirmMissingDatesOnHold: e.target.checked,
-                                })
-                              }
-                              className="h-4 w-4 rounded border-slate-300"
-                            />
-                            Confirm placing {q.affectedRows.length} row(s) without valid dates on safety HOLD
-                          </label>
-                        )}
-                        {q.kind === "column_select" && q.targetField && (
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {q.options.map((col) => (
-                              <button
-                                key={col}
-                                type="button"
-                                onClick={() => {
-                                  const nextOverrides = { ...(answers.columnOverrides ?? {}) };
-                                  for (const opt of q.options) {
-                                    if (opt !== col) nextOverrides[opt] = "";
-                                  }
-                                  nextOverrides[col] = q.targetField!;
-                                  void handleAnswerChange({ ...answers, columnOverrides: nextOverrides });
-                                }}
-                                className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100"
-                              >
-                                Use &ldquo;{col}&rdquo;
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                          {q.kind === "unit_default" && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {q.options.map((u) => {
+                                const selected = answers.defaultUnit === u;
+                                return (
+                                  <button
+                                    key={u}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    onClick={() => void handleAnswerChange({ ...answers, defaultUnit: u })}
+                                    className={`rounded border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
+                                      selected
+                                        ? "border-emerald-700 bg-emerald-700 text-white"
+                                        : "border-slate-300 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {u}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {q.kind === "category_default" && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {q.options.map((c) => {
+                                const selected = answers.defaultCategory === c;
+                                return (
+                                  <button
+                                    key={c}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    onClick={() => void handleAnswerChange({ ...answers, defaultCategory: c })}
+                                    className={`rounded border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
+                                      selected
+                                        ? "border-emerald-700 bg-emerald-700 text-white"
+                                        : "border-slate-300 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {c}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {q.kind === "missing_date_hold" && (
+                            <label className="mt-2 inline-flex items-center gap-2 font-medium text-amber-950">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(answers.confirmMissingDatesOnHold)}
+                                onChange={(e) =>
+                                  void handleAnswerChange({
+                                    ...answers,
+                                    confirmMissingDatesOnHold: e.target.checked,
+                                  })
+                                }
+                                className="h-4 w-4 rounded border-slate-300 accent-emerald-700"
+                              />
+                              Confirm placing {q.affectedRows.length} row(s) without valid dates on Safety HOLD
+                            </label>
+                          )}
+                          {q.kind === "column_select" && q.targetField && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {q.options.map((col) => (
+                                <button
+                                  key={col}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextOverrides = { ...(answers.columnOverrides ?? {}) };
+                                    // Only clear other candidates if this is a duplicate-match ambiguity
+                                    if (q.options.length < previewResult.headers.length) {
+                                      for (const opt of q.options) {
+                                        if (opt !== col) nextOverrides[opt] = "";
+                                      }
+                                    }
+                                    nextOverrides[col] = q.targetField!;
+                                    void handleAnswerChange({ ...answers, columnOverrides: nextOverrides });
+                                  }}
+                                  className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100"
+                                >
+                                  Use &ldquo;{col}&rdquo;
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900">
                     Step 3: Final Preview ({previewResult.parsedRows.length} rows •{" "}
-                    <span className="text-amber-800">{previewResult.holdCount} on safety HOLD</span>)
+                    <span className="text-amber-800">{previewResult.holdCount} on Safety HOLD</span>)
                   </h3>
                   <button
                     type="button"
@@ -864,7 +1012,7 @@ export default function InventoryPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Filter inventory lots">
             {[
               { id: "all", label: "All Stock" },
               { id: "ambient", label: "Dry (Ambient)" },
@@ -876,6 +1024,7 @@ export default function InventoryPage() {
               <button
                 key={pill.id}
                 type="button"
+                aria-pressed={activeFilter === pill.id}
                 onClick={() => setActiveFilter(pill.id)}
                 className={`rounded-full border px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
                   activeFilter === pill.id
@@ -900,6 +1049,7 @@ export default function InventoryPage() {
                     <th scope="col" className="py-2 pr-4">Lot / Item</th>
                     <th scope="col" className="py-2 pr-4">Zone</th>
                     <th scope="col" className="py-2 pr-4">Status</th>
+                    <th scope="col" className="py-2 pr-4">On-Hand</th>
                     <th scope="col" className="py-2 pr-4">Available</th>
                     <th scope="col" className="py-2 pr-4">Reserved</th>
                     <th scope="col" className="py-2 pr-4">Cutoff</th>
@@ -910,27 +1060,34 @@ export default function InventoryPage() {
                   {filteredLots.map((lot) => {
                     const expiring =
                       lot.eligibility_status === "eligible" && isExpiringWithinDays(lot.approved_cutoff_at, 7);
+                    const canRelease =
+                      lot.eligibility_status === "hold" || lot.eligibility_status === "pending_review";
                     return (
                       <tr key={lot.lot_id} className="border-b border-slate-100">
                         <td className="py-2 pr-4">
                           <div className="font-medium text-slate-900">{lot.product_name ?? lot.lot_code}</div>
                           <div className="font-mono text-xs text-slate-500">{lot.lot_code}</div>
                         </td>
-                        <td className="py-2 pr-4 text-xs capitalize text-slate-600">
-                          {lot.storage_class === "ambient" ? "Dry" : lot.storage_class ?? "Dry"}
+                        <td className="py-2 pr-4 text-xs text-slate-600">
+                          {ZONE_LABELS[lot.storage_class ?? "ambient"]}
                         </td>
                         <td className="py-2 pr-4">
                           <div className="flex flex-wrap gap-1">
-                            <StatusBadge status={lot.eligibility_status === "eligible" ? "available" : lot.eligibility_status} />
+                            <StatusBadge
+                              status={lot.eligibility_status === "eligible" ? "available" : lot.eligibility_status}
+                            />
                             {lot.reserved > 0 && <StatusBadge status="reserved" />}
                             {expiring && <StatusBadge status="expiring_soon" />}
                           </div>
+                        </td>
+                        <td className="py-2 pr-4 text-slate-700">
+                          {lot.on_hand} {lot.unit ?? ""}
                         </td>
                         <td className="py-2 pr-4 font-semibold">
                           {lot.allocatable} {lot.unit ?? ""}
                         </td>
                         <td className="py-2 pr-4">{lot.reserved}</td>
-                        <td className="py-2 pr-4 text-xs text-slate-600">
+                        <td className="whitespace-nowrap py-2 pr-4 text-xs text-slate-600">
                           {lot.approved_cutoff_at ? lot.approved_cutoff_at.slice(0, 10) : "Not approved"}
                         </td>
                         <td className="py-2">
@@ -938,20 +1095,20 @@ export default function InventoryPage() {
                             {lot.eligibility_status === "eligible" ? (
                               <button
                                 type="button"
-                                onClick={() => void handleEligibilityChange(lot.lot_id, "hold")}
+                                onClick={() => void handleEligibilityChange(lot, "hold")}
                                 className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
                               >
                                 Place Hold
                               </button>
-                            ) : (
+                            ) : canRelease ? (
                               <button
                                 type="button"
-                                onClick={() => void handleEligibilityChange(lot.lot_id, "eligible")}
+                                onClick={() => void handleEligibilityChange(lot, "eligible")}
                                 className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
                               >
                                 Release Hold
                               </button>
-                            )}
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => setDiscardTarget(lot)}

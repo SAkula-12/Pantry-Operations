@@ -32,7 +32,7 @@ export function ToastBanner({
     <div
       role="status"
       aria-live="polite"
-      className={`no-print fixed bottom-4 right-4 z-50 flex max-w-md items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${styles}`}
+      className={`no-print fixed right-4 top-16 z-50 flex max-w-md items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${styles}`}
     >
       <span>{toast.text}</span>
       <button

@@ -72,16 +72,25 @@ export async function POST(
 
   // Persist validated run metadata & picks in PostgreSQL (scenarios never reserve stock)
   const cohortMap = body.cohortIdsByCode ?? {};
-  const lines = engineRes.picks
-    .filter((p) => Boolean(cohortMap[p.cohort_code]))
-    .map((p) => ({
-      lot_id: p.lot_id,
-      cohort_id: cohortMap[p.cohort_code],
-      group_code: p.group_code,
-      quantity_base: p.quantity_base,
-      mapped_quantity: p.mapped_quantity,
-      is_substitution: p.is_substitution,
-    }));
+  const missingCohorts = engineRes.picks
+    .map((p) => p.cohort_code)
+    .filter((code) => !cohortMap[code]);
+  if (missingCohorts.length > 0) {
+    return apiError(
+      422,
+      "VALIDATION_ERROR",
+      `Missing cohortIdsByCode mapping for cohort(s): ${Array.from(new Set(missingCohorts)).join(", ")}`,
+      requestId
+    );
+  }
+  const lines = engineRes.picks.map((p) => ({
+    lot_id: p.lot_id,
+    cohort_id: cohortMap[p.cohort_code],
+    group_code: p.group_code,
+    quantity_base: p.quantity_base,
+    mapped_quantity: p.mapped_quantity,
+    is_substitution: p.is_substitution,
+  }));
 
   const rpcRes = await callSupabaseRpc<string>(auth.ctx.accessToken, "record_allocation_run", {
     p_org_id: orgId,

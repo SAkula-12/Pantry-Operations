@@ -44,36 +44,58 @@ export default function HomePage() {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    const resp = await fetch("/api/v1/invitations/accept", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: inviteToken }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setErrorMsg(data.message ?? "Could not accept invitation. Check that your invite code has not expired.");
-      return;
+    try {
+      const resp = await fetch("/api/v1/invitations/accept", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: inviteToken.trim() }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setErrorMsg(data.message ?? "Could not accept invitation. Check that your invite code has not expired.");
+        return;
+      }
+      setStatusMsg(`Welcome! Joined pantry workspace ${data.orgId}.`);
+      router.push(`/orgs/${data.orgId}/overview`);
+    } catch {
+      setErrorMsg("Network error while accepting invitation. Please try again.");
     }
-    setStatusMsg(`Welcome! Joined pantry workspace ${data.orgId}.`);
-    router.push(`/orgs/${data.orgId}/overview`);
   }
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
     setStatusMsg(null);
-    const resp = await fetch("/api/v1/orgs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: orgName, timezone }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setErrorMsg(data.message ?? "Sign in required to create a live pantry workspace.");
+    try {
+      const resp = await fetch("/api/v1/orgs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: orgName.trim(), timezone }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setErrorMsg(data.message ?? "Sign in required to create a live pantry workspace.");
+        return;
+      }
+      setStatusMsg(`Created pantry workspace ${data.orgId}.`);
+      router.push(`/orgs/${data.orgId}/overview`);
+    } catch {
+      setErrorMsg("Network error while creating workspace. Please try again.");
+    }
+  }
+
+  function handleOpenWorkspace() {
+    setErrorMsg(null);
+    const trimmed = workspaceId.trim();
+    if (!trimmed) {
+      setErrorMsg("Please enter a Pantry Workspace ID, or click 'View Synthetic Demo' to explore.");
       return;
     }
-    setStatusMsg(`Created pantry workspace ${data.orgId}.`);
-    router.push(`/orgs/${data.orgId}/overview`);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+      setErrorMsg("That does not look like a valid Pantry Workspace ID (UUID format expected).");
+      return;
+    }
+    router.push(`/orgs/${trimmed}/overview`);
   }
 
   const tzOptions = COMMON_TIMEZONES.includes(timezone)
@@ -107,31 +129,33 @@ export default function HomePage() {
           <p className="mt-1 text-xs text-slate-600">
             Ask your pantry coordinator for your Pantry Workspace ID, or launch the synthetic sandbox to test receiving, planning, pick lists, and reconciliation.
           </p>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <label htmlFor="workspace-id-input" className="sr-only">
+          <div className="mt-3 space-y-2">
+            <label htmlFor="workspace-id-input" className="block text-xs font-medium text-slate-700">
               Pantry Workspace ID
             </label>
-            <input
-              id="workspace-id-input"
-              type="text"
-              value={workspaceId}
-              onChange={(e) => setWorkspaceId(e.target.value)}
-              placeholder="Pantry Workspace ID (e.g. 10000000-...)"
-              className="min-w-[240px] flex-1 rounded border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
-            />
-            <button
-              type="button"
-              onClick={() => workspaceId && router.push(`/orgs/${workspaceId}/overview`)}
-              className="min-h-[40px] rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
-            >
-              Open Workspace
-            </button>
-            <Link
-              href={`/orgs/${DEMO_ORG_ID}/overview?demo=1`}
-              className="inline-flex min-h-[40px] items-center rounded border border-amber-500 bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-950 hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-            >
-              View Synthetic Demo
-            </Link>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                id="workspace-id-input"
+                type="text"
+                value={workspaceId}
+                onChange={(e) => setWorkspaceId(e.target.value)}
+                placeholder="e.g. 10000000-0000-4000-8000-000000000001"
+                className="min-w-[240px] flex-1 rounded border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+              />
+              <button
+                type="button"
+                onClick={handleOpenWorkspace}
+                className="min-h-[40px] rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+              >
+                Open Workspace
+              </button>
+              <Link
+                href={`/orgs/${DEMO_ORG_ID}/overview?demo=1`}
+                className="inline-flex min-h-[40px] items-center rounded border border-amber-500 bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-950 hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+              >
+                View Synthetic Demo
+              </Link>
+            </div>
           </div>
         </section>
 

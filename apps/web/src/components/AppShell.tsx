@@ -15,11 +15,12 @@ interface AppShellProps {
 
 export function AppShell({
   orgId,
-  orgName = "Pantry Workspace",
+  orgName,
   isSyntheticDemo = false,
   onDemoReset,
   children,
 }: AppShellProps) {
+  const resolvedOrgName = orgName ?? (isSyntheticDemo ? "Synthetic Pantry Alpha" : "Pantry Workspace");
   const pathname = usePathname();
   const navItems = [
     { href: `/orgs/${orgId}/overview`, label: "Overview" },
@@ -73,7 +74,7 @@ export function AppShell({
               PantryOpt
             </Link>
             <span className="text-xs text-slate-500" aria-label="Current organization">
-              {orgName}
+              {resolvedOrgName}
             </span>
           </div>
 

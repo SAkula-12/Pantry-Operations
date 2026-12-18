@@ -30,6 +30,7 @@ export interface ClarifyingQuestion {
   affectedRows: number[];
   options: string[];
   required: boolean;
+  answered?: boolean;
 }
 
 export interface SmartImportAnswers {
@@ -134,7 +135,8 @@ const HEADER_SYNONYMS: Record<PantryOptField, Array<{ pattern: RegExp; confidenc
 
 const KNOWN_UNITS = new Set([
   "can", "cans", "pack", "packs", "box", "boxes", "piece", "pieces",
-  "case", "cases", "bag", "bags", "lb", "lbs", "oz", "kg", "g", "gram", "grams",
+  "case", "cases", "bag", "bags", "bottle", "bottles", "carton", "cartons",
+  "lb", "lbs", "oz", "kg", "g", "gram", "grams",
 ]);
 
 export function splitCsvLine(line: string): string[] {
@@ -164,23 +166,33 @@ export function splitCsvLine(line: string): string[] {
 export function normalizeDateValue(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
-  if (slash) {
-    const m = slash[1].padStart(2, "0");
-    const d = slash[2].padStart(2, "0");
-    const y = slash[3];
-    if (Number(m) >= 1 && Number(m) <= 12 && Number(d) >= 1 && Number(d) <= 31) {
-      return `${y}-${m}-${d}`;
-    }
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (iso) {
+    y = Number(iso[1]);
+    m = Number(iso[2]);
+    d = Number(iso[3]);
+  } else {
+    const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+    if (!slash) return null;
+    m = Number(slash[1]);
+    d = Number(slash[2]);
+    y = Number(slash[3]);
   }
-  return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 function inferDateTypeFromHeader(header: string): string {
   const h = header.toLowerCase().replace(/\s+/g, "_");
   if (h.includes("best") || h.includes("bb")) return "best_by";
-  if (h.includes("use")) return "use_by";
+  if (h.includes("use") || h.includes("exp")) return "use_by";
   if (h.includes("sell")) return "sell_by";
   if (h.includes("discard")) return "discard_by";
   return "unknown";
@@ -195,6 +207,8 @@ function normalizeUnitToken(raw: string): string | null {
   if (cleaned === "pieces") return "piece";
   if (cleaned === "cases") return "case";
   if (cleaned === "bags") return "bag";
+  if (cleaned === "bottles") return "bottle";
+  if (cleaned === "cartons") return "carton";
   if (cleaned === "lbs") return "lb";
   if (cleaned === "grams" || cleaned === "g") return "gram";
   return cleaned;
@@ -333,19 +347,20 @@ export function analyzeMessyInventoryCsv(
     }
   }
 
-  if (!fieldToHeaders.has("unit") && !answers.defaultUnit) {
+  if (!fieldToHeaders.has("unit")) {
     clarifyingQuestions.push({
       id: "unit_default",
       kind: "unit_default",
       targetField: "unit",
       prompt: "No unit column was detected—what unit are these quantities measured in?",
       affectedRows: rowsMatrix.map((_, idx) => idx + 2),
-      options: ["can", "pack", "box", "piece", "lb", "kg", "gram"],
+      options: ["can", "pack", "box", "bag", "bottle", "carton", "piece", "lb", "kg", "gram"],
       required: true,
+      answered: Boolean(answers.defaultUnit),
     });
   }
 
-  if (!fieldToHeaders.has("category") && !answers.defaultCategory) {
+  if (!fieldToHeaders.has("category")) {
     clarifyingQuestions.push({
       id: "category_default",
       kind: "category_default",
@@ -354,6 +369,7 @@ export function analyzeMessyInventoryCsv(
       affectedRows: rowsMatrix.map((_, idx) => idx + 2),
       options: ["canned_goods", "grains", "protein", "produce", "dairy", "mixed"],
       required: true,
+      answered: Boolean(answers.defaultCategory),
     });
   }
 
@@ -391,7 +407,9 @@ export function analyzeMessyInventoryCsv(
     const extId = get(idxExt) || `IMPORT-ROW-${rowNum}`;
     const cat = get(idxCat) || answers.defaultCategory || "";
     const unitRaw = get(idxUnit);
-    const normalizedUnit = normalizeUnitToken(unitRaw) ?? (answers.defaultUnit ? normalizeUnitToken(answers.defaultUnit) : null);
+    const rawNormalizedUnit = normalizeUnitToken(unitRaw);
+    const normalizedUnit =
+      rawNormalizedUnit ?? (answers.defaultUnit ? normalizeUnitToken(answers.defaultUnit) : null);
 
     if (!prodName && idxProd >= 0) {
       errors.push({ rowNumber: rowNum, field: "product_name", reason: "Product name is blank" });
@@ -403,7 +421,7 @@ export function analyzeMessyInventoryCsv(
       continue;
     }
 
-    if (!normalizedUnit) {
+    if (!rawNormalizedUnit) {
       missingUnitRows.push(rowNum);
     }
 
@@ -446,19 +464,24 @@ export function analyzeMessyInventoryCsv(
     });
   }
 
-  if (missingUnitRows.length > 0 && !answers.defaultUnit && fieldToHeaders.has("unit")) {
+  if (missingUnitRows.length > 0 && fieldToHeaders.has("unit")) {
+    const rowLabel =
+      missingUnitRows.length === 1
+        ? `Row ${missingUnitRows[0]} has a missing or unrecognized unit`
+        : `Rows ${missingUnitRows.join(", ")} have missing or unrecognized units`;
     clarifyingQuestions.push({
       id: "unit_default",
       kind: "unit_default",
       targetField: "unit",
-      prompt: `Rows ${missingUnitRows.join(", ")} have missing or unrecognized units—are these cans, boxes, packs, or lbs?`,
+      prompt: `${rowLabel}—are these cans, boxes, bags, cartons, packs, or lbs?`,
       affectedRows: missingUnitRows,
-      options: ["can", "pack", "box", "piece", "lb", "kg", "gram"],
+      options: ["can", "pack", "box", "bag", "bottle", "carton", "piece", "lb", "kg", "gram"],
       required: true,
+      answered: Boolean(answers.defaultUnit),
     });
   }
 
-  if (missingDateRows.length > 0 && answers.confirmMissingDatesOnHold !== true) {
+  if (missingDateRows.length > 0) {
     clarifyingQuestions.push({
       id: "missing_date_hold",
       kind: "missing_date_hold",
@@ -467,11 +490,12 @@ export function analyzeMessyInventoryCsv(
       affectedRows: missingDateRows,
       options: ["confirm_hold"],
       required: true,
+      answered: answers.confirmMissingDatesOnHold === true,
     });
   }
 
   const holdCount = parsedRows.filter((r) => r.eligibility_status === "hold").length;
-  const unresolvedRequired = clarifyingQuestions.some((q) => q.required);
+  const unresolvedRequired = clarifyingQuestions.some((q) => q.required && !q.answered);
   const canCommit = errors.length === 0 && !unresolvedRequired && parsedRows.length > 0;
 
   return {
