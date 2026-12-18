@@ -3,18 +3,21 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import React from "react";
+import { resetDemoState } from "@/lib/demo-store";
 
 interface AppShellProps {
   orgId: string;
   orgName?: string;
   isSyntheticDemo?: boolean;
+  onDemoReset?: () => void;
   children: React.ReactNode;
 }
 
 export function AppShell({
   orgId,
-  orgName = "Organization Workspace",
+  orgName = "Pantry Workspace",
   isSyntheticDemo = false,
+  onDemoReset,
   children,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -38,9 +41,25 @@ export function AppShell({
       {isSyntheticDemo && (
         <div
           role="status"
-          className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-950"
+          className="no-print flex flex-wrap items-center justify-center gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-950"
         >
-          SYNTHETIC DEMO DATA — Non-production fixtures only. No real household or partner records.
+          <span>
+            SYNTHETIC DEMO DATA — Interactive sandbox only. No real household or partner records.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              resetDemoState();
+              if (onDemoReset) {
+                onDemoReset();
+              } else {
+                window.location.reload();
+              }
+            }}
+            className="rounded border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-950 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+          >
+            Reset Demo Data
+          </button>
         </div>
       )}
 

@@ -1,8 +1,9 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { resetDemoState } from "@/lib/demo-store";
 
 interface AuditRow {
   id: string;
@@ -13,12 +14,27 @@ interface AuditRow {
   created_at: string;
 }
 
+const DEMO_AUDIT_ROWS: AuditRow[] = [
+  {
+    id: "demo-audit-1",
+    actor_id: "demo-admin",
+    action: "lot.received",
+    entity_type: "lot",
+    reason: "Synthetic baseline fixture loaded",
+    created_at: "2026-12-18T00:00:00Z",
+  },
+];
+
 export default function SettingsAuditPage() {
   const { orgId } = useParams<{ orgId: string }>();
-  const [auditEvents, setAuditEvents] = useState<AuditRow[]>([]);
+  const searchParams = useSearchParams();
+  const isDemo = searchParams.get("demo") === "1";
+
+  const [auditEvents, setAuditEvents] = useState<AuditRow[]>(isDemo ? DEMO_AUDIT_ROWS : []);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isDemo) return;
     fetch(`/api/v1/orgs/${orgId}/audit?limit=50`)
       .then((r) => {
         if (!r.ok) throw new Error("Admin role required to view audit log.");
@@ -26,10 +42,17 @@ export default function SettingsAuditPage() {
       })
       .then((d) => setAuditEvents(d.auditEvents ?? []))
       .catch((err) => setError(err instanceof Error ? err.message : "Error"));
-  }, [orgId]);
+  }, [orgId, isDemo]);
 
   return (
-    <AppShell orgId={orgId}>
+    <AppShell
+      orgId={orgId}
+      isSyntheticDemo={isDemo}
+      onDemoReset={() => {
+        resetDemoState();
+        window.location.reload();
+      }}
+    >
       <div className="space-y-6">
         <h1 className="text-xl font-bold text-slate-900">Settings & Admin Audit Log</h1>
 

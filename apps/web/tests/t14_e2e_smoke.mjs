@@ -87,7 +87,7 @@ test("T14 live Next.js SSR, SYNTHETIC DEMO banner, accessibility landmarks & 401
     assert.match(homeHtml, /Accept Organization Invitation/);
     assert.match(homeHtml, /View Synthetic Demo/);
 
-    // 2. Synthetic demo overview renders explicit SYNTHETIC DEMO DATA banner + landmarks
+    // 2. Synthetic demo overview renders explicit SYNTHETIC DEMO DATA banner + landmarks + workflow + triage
     const demoResp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/overview?demo=1`);
     assert.equal(demoResp.status, 200);
     const demoHtml = await demoResp.text();
@@ -95,13 +95,22 @@ test("T14 live Next.js SSR, SYNTHETIC DEMO banner, accessibility landmarks & 401
     assert.match(demoHtml, /Skip to main content/);
     assert.match(demoHtml, /id="main-content"/);
     assert.match(demoHtml, /aria-label="Primary"/);
+    assert.match(demoHtml, /Distribution Workflow/);
+    assert.match(demoHtml, /Needs Attention/);
 
-    // 3. All workspace routes return 200 (and inventory?demo=1 renders Upload CSV + SYNTHETIC DEMO)
+    // 3. All workspace routes return 200 (and inventory?demo=1 & events?demo=1 render Quick Receive + Pick List)
     const invDemoResp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/inventory?demo=1`);
     assert.equal(invDemoResp.status, 200);
     const invDemoHtml = await invDemoResp.text();
     assert.match(invDemoHtml, /SYNTHETIC DEMO DATA/);
     assert.match(invDemoHtml, /Upload CSV/);
+    assert.match(invDemoHtml, /Quick Receive/);
+
+    const evtDemoResp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/events?demo=1`);
+    assert.equal(evtDemoResp.status, 200);
+    const evtDemoHtml = await evtDemoResp.text();
+    assert.match(evtDemoHtml, /SYNTHETIC DEMO DATA/);
+    assert.match(evtDemoHtml, /Volunteer Pick List/);
 
     for (const route of ["inventory", "events", "reports", "settings"]) {
       const resp = await fetch(`${BASE_URL}/orgs/${DEMO_ORG_ID}/${route}`);

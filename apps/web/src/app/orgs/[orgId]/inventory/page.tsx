@@ -3,17 +3,33 @@
 import { useParams, useSearchParams } from "next/navigation";
 import React, { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ToastBanner, createToast, type ToastMessage } from "@/components/Toast";
 import {
   analyzeMessyInventoryCsv,
   type PantryOptField,
   type SmartCsvPreviewResult,
   type SmartImportAnswers,
 } from "@/lib/csv-smart-mapper";
+import {
+  isExpiringWithinDays,
+  isoDaysFromNow,
+  loadDemoState,
+  nextDemoId,
+  resetDemoState,
+  saveDemoState,
+  type DemoLot,
+  type StorageZone,
+} from "@/lib/demo-store";
 
 interface LotRow {
   lot_id: string;
   lot_code: string;
+  product_name?: string;
+  category?: string;
+  unit?: string;
+  storage_class?: StorageZone;
   eligibility_status: string;
   approved_cutoff_at: string | null;
   on_hand: number;
@@ -21,29 +37,6 @@ interface LotRow {
   allocatable: number;
   revision: number;
 }
-
-const SYNTHETIC_DEMO_LOTS: LotRow[] = [
-  {
-    lot_id: "40000000-0000-4000-8000-000000000001",
-    lot_code: "RICE-EARLY-01",
-    eligibility_status: "eligible",
-    approved_cutoff_at: "2026-12-25T23:59:59Z",
-    on_hand: 12,
-    reserved: 0,
-    allocatable: 12,
-    revision: 1,
-  },
-  {
-    lot_id: "40000000-0000-4000-8000-000000000021",
-    lot_code: "PROT-HOLD-10",
-    eligibility_status: "hold",
-    approved_cutoff_at: null,
-    on_hand: 10,
-    reserved: 0,
-    allocatable: 0,
-    revision: 1,
-  },
-];
 
 const SAMPLE_MESSY_CSV = [
   "SKU,Item,Cat,Qty,UOM,Best By,Storage,Notes",
@@ -66,6 +59,9 @@ const FIELD_OPTIONS: Array<{ value: PantryOptField | ""; label: string }> = [
   { value: "notes", label: "Notes" },
 ];
 
+const UNIT_CHIPS = ["can", "box", "lb", "bag", "bottle", "pack"];
+const CATEGORY_CHIPS = ["protein", "grains", "canned_goods", "produce", "dairy"];
+
 function defaultCutoffIso(): string {
   return new Date(Date.now() + 7 * 86400_000).toISOString();
 }
@@ -75,11 +71,29 @@ export default function InventoryPage() {
   const searchParams = useSearchParams();
   const isDemo = searchParams.get("demo") === "1";
 
-  const [lots, setLots] = useState<LotRow[]>(isDemo ? SYNTHETIC_DEMO_LOTS : []);
+  const [lots, setLots] = useState<LotRow[]>([]);
   const [loading, setLoading] = useState(!isDemo);
   const [error, setError] = useState<string | null>(null);
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // Filters & Search
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeFilter, setActiveFilter] = useState<string>("all");
+
+  // Quick Receive Slide-Over Modal
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [qrProduct, setQrProduct] = useState("");
+  const [qrCategory, setQrCategory] = useState("protein");
+  const [qrUnit, setQrUnit] = useState("can");
+  const [qrQty, setQrQty] = useState(12);
+  const [qrStorage, setQrStorage] = useState<StorageZone>("ambient");
+  const [qrNoDate, setQrNoDate] = useState(false);
+  const [qrExpDate, setQrExpDate] = useState("2027-03-01");
+
+  // Discard Confirmation
+  const [discardTarget, setDiscardTarget] = useState<LotRow | null>(null);
+
+  // CSV Import State
   const [csvText, setCsvText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [answers, setAnswers] = useState<SmartImportAnswers>({});
@@ -87,7 +101,10 @@ export default function InventoryPage() {
   const [contentHash, setContentHash] = useState<string>("demo-hash");
 
   const refreshLots = useCallback(async () => {
-    if (isDemo) return;
+    if (isDemo) {
+      setLots(loadDemoState().lots);
+      return;
+    }
     try {
       const resp = await fetch(`/api/v1/orgs/${orgId}/lots`);
       if (!resp.ok) throw new Error("Unable to load lots (verify authentication and membership).");
@@ -102,8 +119,15 @@ export default function InventoryPage() {
   }, [orgId, isDemo]);
 
   useEffect(() => {
-    if (isDemo) return;
     let cancelled = false;
+    if (isDemo) {
+      queueMicrotask(() => {
+        if (!cancelled) setLots(loadDemoState().lots);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     fetch(`/api/v1/orgs/${orgId}/lots`)
       .then((resp) => {
         if (!resp.ok) throw new Error("Unable to load lots (verify authentication and membership).");
@@ -123,10 +147,77 @@ export default function InventoryPage() {
     };
   }, [orgId, isDemo]);
 
+  function notify(kind: ToastMessage["kind"], text: string) {
+    setToast(createToast(kind, text));
+  }
+
+  async function handleQuickReceive(e: React.FormEvent) {
+    e.preventDefault();
+    if (!qrProduct.trim() || qrQty <= 0) return;
+
+    if (isDemo) {
+      const demo = loadDemoState();
+      const newLot: DemoLot = {
+        lot_id: nextDemoId("demo-qr"),
+        lot_code: `${qrProduct.trim().slice(0, 6).toUpperCase().replace(/\s+/g, "")}-${demo.lots.length + 1}`,
+        product_name: qrProduct.trim(),
+        category: qrCategory,
+        unit: qrUnit,
+        storage_class: qrStorage,
+        eligibility_status: qrNoDate ? "hold" : "eligible",
+        approved_cutoff_at: qrNoDate ? null : `${qrExpDate}T23:59:59Z`,
+        on_hand: qrQty,
+        reserved: 0,
+        allocatable: qrNoDate ? 0 : qrQty,
+        revision: 1,
+      };
+      const updated = { ...demo, lots: [newLot, ...demo.lots] };
+      saveDemoState(updated);
+      setLots(updated.lots);
+      setQuickOpen(false);
+      setQrProduct("");
+      notify(
+        "success",
+        qrNoDate
+          ? `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} on Safety HOLD (no printed date).`
+          : `Received ${qrQty} ${qrUnit}(s) of ${newLot.product_name} as Eligible.`
+      );
+      return;
+    }
+
+    const resp = await fetch(`/api/v1/orgs/${orgId}/lots`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": nextDemoId("qr"),
+      },
+      body: JSON.stringify({
+        productId: qrProduct.trim(),
+        lotCode: nextDemoId("QR").slice(0, 12),
+        quantity: qrQty,
+        receivedAt: isoDaysFromNow(0).slice(0, 10),
+        dateType: qrNoDate ? "unknown" : "best_by",
+        labelDate: qrNoDate ? null : qrExpDate,
+        approvedCutoffAt: qrNoDate ? null : `${qrExpDate}T23:59:59Z`,
+        storageClass: qrStorage,
+        eligibilityStatus: qrNoDate ? "hold" : "pending_review",
+        reason: "Quick Receive floor entry",
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      notify("error", data.message ?? "Quick Receive failed (select a valid product UUID in live mode).");
+      return;
+    }
+    setQuickOpen(false);
+    setQrProduct("");
+    notify("success", `Received lot ${data.lotId}.`);
+    await refreshLots();
+  }
+
   const runPreview = useCallback(
     async (text: string, nextAnswers: SmartImportAnswers) => {
       setError(null);
-      setActionMsg(null);
       try {
         if (isDemo) {
           const res = analyzeMessyInventoryCsv(text, nextAnswers);
@@ -172,12 +263,18 @@ export default function InventoryPage() {
   async function handleCommitImport() {
     if (!previewResult || !previewResult.canCommit) return;
     setError(null);
-    setActionMsg(null);
 
     if (isDemo) {
-      const addedLots: LotRow[] = previewResult.parsedRows.map((row, idx) => ({
-        lot_id: `demo-import-${lots.length + idx + 1}`,
+      const demo = loadDemoState();
+      const addedLots: DemoLot[] = previewResult.parsedRows.map((row, idx) => ({
+        lot_id: `demo-import-${demo.lots.length + idx + 1}`,
         lot_code: row.external_id,
+        product_name: row.product_name,
+        category: row.category,
+        unit: row.unit,
+        storage_class: (["ambient", "refrigerated", "frozen"].includes(row.storage_class)
+          ? row.storage_class
+          : "ambient") as StorageZone,
         eligibility_status: row.eligibility_status,
         approved_cutoff_at: row.label_date ? `${row.label_date}T23:59:59Z` : null,
         on_hand: row.quantity,
@@ -185,9 +282,12 @@ export default function InventoryPage() {
         allocatable: 0,
         revision: 1,
       }));
-      setLots((prev) => [...addedLots, ...prev]);
-      setActionMsg(
-        `SYNTHETIC DEMO: Imported ${addedLots.length} lot(s) (${previewResult.holdCount} placed on safety HOLD).`
+      const updated = { ...demo, lots: [...addedLots, ...demo.lots] };
+      saveDemoState(updated);
+      setLots(updated.lots);
+      notify(
+        "success",
+        `Imported ${addedLots.length} lot(s) (${previewResult.holdCount} placed on Safety HOLD).`
       );
       setPreviewResult(null);
       setCsvText("");
@@ -209,9 +309,7 @@ export default function InventoryPage() {
       setError(data.message ?? "Import commit failed");
       return;
     }
-    setActionMsg(
-      `Committed import batch (${data.receipt?.inserted_rows ?? previewResult.parsedRows.length} inserted).`
-    );
+    notify("success", `Committed import batch (${data.receipt?.inserted_rows ?? previewResult.parsedRows.length} inserted).`);
     setPreviewResult(null);
     setCsvText("");
     setFileName(null);
@@ -219,25 +317,27 @@ export default function InventoryPage() {
   }
 
   async function handleEligibilityChange(lotId: string, newStatus: "hold" | "eligible") {
-    const reason = window.prompt(`Reason for setting lot to ${newStatus}:`);
-    if (!reason) return;
-    setActionMsg(null);
     if (isDemo) {
-      setLots((prev) =>
-        prev.map((l) =>
-          l.lot_id === lotId
-            ? {
-                ...l,
-                eligibility_status: newStatus,
-                allocatable: newStatus === "eligible" ? Math.max(0, l.on_hand - l.reserved) : 0,
-              }
-            : l
-        )
+      const demo = loadDemoState();
+      const updatedLots = demo.lots.map((l) =>
+        l.lot_id === lotId
+          ? {
+              ...l,
+              eligibility_status: newStatus,
+              approved_cutoff_at:
+                newStatus === "eligible" ? l.approved_cutoff_at ?? defaultCutoffIso() : l.approved_cutoff_at,
+              allocatable: newStatus === "eligible" ? Math.max(0, l.on_hand - l.reserved) : 0,
+            }
+          : l
       );
-      setActionMsg(`SYNTHETIC DEMO: Updated lot ${lotId} to ${newStatus}.`);
+      saveDemoState({ ...demo, lots: updatedLots });
+      setLots(updatedLots);
+      notify("success", `Lot ${lotId} updated to ${newStatus}.`);
       return;
     }
 
+    const reason = window.prompt(`Reason for setting lot to ${newStatus}:`);
+    if (!reason) return;
     const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${lotId}/eligibility`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -249,29 +349,263 @@ export default function InventoryPage() {
     });
     const data = await resp.json();
     if (!resp.ok) {
-      setError(data.message ?? "Eligibility update failed");
+      notify("error", data.message ?? "Eligibility update failed");
       return;
     }
-    setActionMsg(`Updated lot ${lotId} to ${newStatus}.`);
+    notify("success", `Updated lot to ${newStatus}.`);
     await refreshLots();
   }
 
+  async function confirmDiscardLot() {
+    if (!discardTarget) return;
+    const target = discardTarget;
+    setDiscardTarget(null);
+
+    if (isDemo) {
+      const demo = loadDemoState();
+      const updatedLots = demo.lots.map((l) =>
+        l.lot_id === target.lot_id
+          ? { ...l, eligibility_status: "discarded" as const, on_hand: 0, allocatable: 0 }
+          : l
+      );
+      saveDemoState({ ...demo, lots: updatedLots });
+      setLots(updatedLots);
+      notify("info", `Discarded lot ${target.lot_code}.`);
+      return;
+    }
+
+    const resp = await fetch(`/api/v1/orgs/${orgId}/lots/${target.lot_id}/movements`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": `discard-${target.lot_id}-${target.revision}`,
+      },
+      body: JSON.stringify({
+        movementType: "discard",
+        signedQuantity: -Math.max(1, target.on_hand),
+        reason: "Staff confirmed discard from Inventory",
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      notify("error", data.message ?? "Discard failed");
+      return;
+    }
+    notify("info", `Discarded lot ${target.lot_code}.`);
+    await refreshLots();
+  }
+
+  const filteredLots = lots.filter((l) => {
+    if (l.eligibility_status === "discarded") return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const hay = `${l.lot_code} ${l.product_name ?? ""} ${l.category ?? ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (activeFilter === "hold") return l.eligibility_status === "hold" || l.eligibility_status === "pending_review";
+    if (activeFilter === "expiring") return l.eligibility_status === "eligible" && isExpiringWithinDays(l.approved_cutoff_at, 7);
+    if (activeFilter === "ambient" || activeFilter === "refrigerated" || activeFilter === "frozen") {
+      return (l.storage_class ?? "ambient") === activeFilter;
+    }
+    return true;
+  });
+
   return (
-    <AppShell orgId={orgId} isSyntheticDemo={isDemo}>
+    <AppShell
+      orgId={orgId}
+      isSyntheticDemo={isDemo}
+      onDemoReset={() => {
+        setLots(resetDemoState().lots);
+        notify("info", "Demo inventory reset.");
+      }}
+    >
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+      <ConfirmDialog
+        open={Boolean(discardTarget)}
+        title="Confirm Discard Lot"
+        message={`Are you sure you want to discard ${discardTarget?.lot_code} (${discardTarget?.on_hand} on hand)? This cannot be undone.`}
+        confirmLabel="Discard Lot"
+        destructive
+        onConfirm={() => void confirmDiscardLot()}
+        onCancel={() => setDiscardTarget(null)}
+      />
+
+      {/* Quick Receive Modal */}
+      {quickOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-receive-title"
+          className="fixed inset-0 z-40 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-4"
+        >
+          <div className="w-full max-w-lg rounded-t-xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-xl">
+            <div className="flex items-center justify-between">
+              <h2 id="quick-receive-title" className="text-lg font-bold text-slate-900">
+                Quick Receive Donation
+              </h2>
+              <button
+                type="button"
+                onClick={() => setQuickOpen(false)}
+                className="min-h-[40px] rounded px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+              >
+                Close
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleQuickReceive(e)} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="qr-product" className="block text-xs font-semibold text-slate-700">
+                  {isDemo ? "Item Name" : "Product ID"}
+                </label>
+                <input
+                  id="qr-product"
+                  type="text"
+                  required
+                  value={qrProduct}
+                  onChange={(e) => setQrProduct(e.target.value)}
+                  placeholder={isDemo ? "e.g. Canned Chicken Soup" : "Product UUID"}
+                  className="mt-1 min-h-[44px] w-full rounded border border-slate-300 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+                />
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">Category</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {CATEGORY_CHIPS.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setQrCategory(cat)}
+                      className={`min-h-[40px] rounded-full border px-3 py-1 text-xs font-medium ${
+                        qrCategory === cat
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {cat.replace("_", " ")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="qr-qty" className="block text-xs font-semibold text-slate-700">
+                    Quantity
+                  </label>
+                  <input
+                    id="qr-qty"
+                    type="number"
+                    min={1}
+                    required
+                    value={qrQty}
+                    onChange={(e) => setQrQty(Number(e.target.value))}
+                    className="mt-1 min-h-[44px] w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <span className="block text-xs font-semibold text-slate-700">Storage Zone</span>
+                  <div className="mt-1 flex gap-1">
+                    {(
+                      [
+                        { id: "ambient", label: "Dry" },
+                        { id: "refrigerated", label: "Fridge" },
+                        { id: "frozen", label: "Frozen" },
+                      ] as const
+                    ).map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        onClick={() => setQrStorage(z.id)}
+                        className={`min-h-[44px] flex-1 rounded border text-xs font-semibold ${
+                          qrStorage === z.id
+                            ? "border-slate-900 bg-slate-900 text-white"
+                            : "border-slate-300 bg-white text-slate-700"
+                        }`}
+                      >
+                        {z.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">Unit</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {UNIT_CHIPS.map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => setQrUnit(u)}
+                      className={`min-h-[40px] rounded-full border px-3.5 py-1 text-xs font-medium ${
+                        qrUnit === u
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded border border-amber-200 bg-amber-50 p-3">
+                <label className="flex min-h-[40px] items-center gap-2 text-xs font-semibold text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={qrNoDate}
+                    onChange={(e) => setQrNoDate(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  No printed date (place on Safety HOLD)
+                </label>
+                {!qrNoDate && (
+                  <div className="mt-2">
+                    <label htmlFor="qr-exp" className="block text-xs font-medium text-slate-700">
+                      Printed Best-By / Expiration Date
+                    </label>
+                    <input
+                      id="qr-exp"
+                      type="date"
+                      value={qrExpDate}
+                      onChange={(e) => setQrExpDate(e.target.value)}
+                      className="mt-1 min-h-[40px] w-full rounded border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="min-h-[48px] w-full rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+              >
+                Save Received Stock
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       <div className="space-y-6">
-        <h1 className="text-xl font-bold text-slate-900">Inventory & Safety Holds</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-xl font-bold text-slate-900">Inventory & Safety Holds</h1>
+          <button
+            type="button"
+            onClick={() => setQuickOpen(true)}
+            className="min-h-[44px] rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+          >
+            + Quick Receive
+          </button>
+        </div>
 
         {error && (
           <div role="alert" className="rounded border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900">
             {error}
           </div>
         )}
-        {actionMsg && (
-          <div role="status" className="rounded border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900">
-            {actionMsg}
-          </div>
-        )}
 
+        {/* CSV Import Section */}
         <section aria-labelledby="csv-import-heading" className="rounded border border-slate-200 bg-white p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -305,7 +639,7 @@ export default function InventoryPage() {
               const dropped = e.dataTransfer.files?.[0];
               if (dropped) void handleFileSelected(dropped);
             }}
-            className="mt-3 flex flex-col items-center justify-center rounded border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center"
+            className="mt-3 flex flex-col items-center justify-center rounded border-2 border-dashed border-slate-300 bg-slate-50 p-5 text-center"
           >
             <label
               htmlFor="csv-file-upload"
@@ -330,7 +664,6 @@ export default function InventoryPage() {
 
           {previewResult && (
             <div className="mt-5 space-y-5 border-t border-slate-200 pt-4">
-              {/* Step A: Auto-Mapped Columns & Confidence */}
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
                   Step 1: Auto-Mapped Columns & Confidence
@@ -378,7 +711,6 @@ export default function InventoryPage() {
                 </div>
               </div>
 
-              {/* Step B: Clarifying Questions */}
               {previewResult.clarifyingQuestions.length > 0 && (
                 <div className="rounded border border-amber-300 bg-amber-50 p-3">
                   <h3 className="text-sm font-semibold text-amber-950">
@@ -459,7 +791,6 @@ export default function InventoryPage() {
                 </div>
               )}
 
-              {/* Step C: Final Preview & Commit */}
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900">
@@ -475,16 +806,6 @@ export default function InventoryPage() {
                     Confirm & Commit Import
                   </button>
                 </div>
-
-                {previewResult.errors.length > 0 && (
-                  <ul className="mt-2 list-disc pl-5 text-xs text-rose-800">
-                    {previewResult.errors.map((err, i) => (
-                      <li key={i}>
-                        Row {err.rowNumber} ({err.field}): {err.reason}
-                      </li>
-                    ))}
-                  </ul>
-                )}
 
                 <div className="mt-2 overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
@@ -524,57 +845,125 @@ export default function InventoryPage() {
           )}
         </section>
 
+        {/* Search & Filterable Lot Table */}
         <section aria-labelledby="lots-table-heading" className="rounded border border-slate-200 bg-white p-4">
-          <h2 id="lots-table-heading" className="text-base font-semibold text-slate-900">
-            Traceable Inventory Lots
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 id="lots-table-heading" className="text-base font-semibold text-slate-900">
+              Traceable Inventory Lots ({filteredLots.length})
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="lot-search" className="sr-only">Search inventory lots</label>
+              <input
+                id="lot-search"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search item or lot code..."
+                className="rounded border border-slate-300 px-3 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {[
+              { id: "all", label: "All Stock" },
+              { id: "ambient", label: "Dry (Ambient)" },
+              { id: "refrigerated", label: "Refrigerated" },
+              { id: "frozen", label: "Frozen" },
+              { id: "hold", label: "Safety HOLD" },
+              { id: "expiring", label: "Expiring Soon (≤7d)" },
+            ].map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setActiveFilter(pill.id)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700 ${
+                  activeFilter === pill.id
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
           {loading ? (
-            <p className="mt-2 text-sm text-slate-600">Loading lots...</p>
-          ) : lots.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-600">No inventory lots recorded.</p>
+            <p className="mt-3 text-sm text-slate-600">Loading lots...</p>
+          ) : filteredLots.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-600">No inventory lots match this filter.</p>
           ) : (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs uppercase text-slate-600">
-                    <th scope="col" className="py-2 pr-4">Lot Code</th>
+                    <th scope="col" className="py-2 pr-4">Lot / Item</th>
+                    <th scope="col" className="py-2 pr-4">Zone</th>
                     <th scope="col" className="py-2 pr-4">Status</th>
-                    <th scope="col" className="py-2 pr-4">On-Hand</th>
+                    <th scope="col" className="py-2 pr-4">Available</th>
                     <th scope="col" className="py-2 pr-4">Reserved</th>
-                    <th scope="col" className="py-2 pr-4">Allocatable</th>
-                    <th scope="col" className="py-2 pr-4">Approved Cutoff</th>
+                    <th scope="col" className="py-2 pr-4">Cutoff</th>
                     <th scope="col" className="py-2">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lots.map((lot) => (
-                    <tr key={lot.lot_id} className="border-b border-slate-100">
-                      <td className="py-2 pr-4 font-medium">{lot.lot_code}</td>
-                      <td className="py-2 pr-4"><StatusBadge status={lot.eligibility_status} /></td>
-                      <td className="py-2 pr-4">{lot.on_hand}</td>
-                      <td className="py-2 pr-4">{lot.reserved}</td>
-                      <td className="py-2 pr-4 font-semibold">{lot.allocatable}</td>
-                      <td className="py-2 pr-4 text-xs text-slate-600">{lot.approved_cutoff_at ?? "Not approved"}</td>
-                      <td className="py-2">
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleEligibilityChange(lot.lot_id, "hold")}
-                            className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-                          >
-                            Place Hold
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleEligibilityChange(lot.lot_id, "eligible")}
-                            className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
-                          >
-                            Admin Release
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredLots.map((lot) => {
+                    const expiring =
+                      lot.eligibility_status === "eligible" && isExpiringWithinDays(lot.approved_cutoff_at, 7);
+                    return (
+                      <tr key={lot.lot_id} className="border-b border-slate-100">
+                        <td className="py-2 pr-4">
+                          <div className="font-medium text-slate-900">{lot.product_name ?? lot.lot_code}</div>
+                          <div className="font-mono text-xs text-slate-500">{lot.lot_code}</div>
+                        </td>
+                        <td className="py-2 pr-4 text-xs capitalize text-slate-600">
+                          {lot.storage_class === "ambient" ? "Dry" : lot.storage_class ?? "Dry"}
+                        </td>
+                        <td className="py-2 pr-4">
+                          <div className="flex flex-wrap gap-1">
+                            <StatusBadge status={lot.eligibility_status === "eligible" ? "available" : lot.eligibility_status} />
+                            {lot.reserved > 0 && <StatusBadge status="reserved" />}
+                            {expiring && <StatusBadge status="expiring_soon" />}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-4 font-semibold">
+                          {lot.allocatable} {lot.unit ?? ""}
+                        </td>
+                        <td className="py-2 pr-4">{lot.reserved}</td>
+                        <td className="py-2 pr-4 text-xs text-slate-600">
+                          {lot.approved_cutoff_at ? lot.approved_cutoff_at.slice(0, 10) : "Not approved"}
+                        </td>
+                        <td className="py-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {lot.eligibility_status === "eligible" ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleEligibilityChange(lot.lot_id, "hold")}
+                                className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+                              >
+                                Place Hold
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleEligibilityChange(lot.lot_id, "eligible")}
+                                className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
+                              >
+                                Release Hold
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDiscardTarget(lot)}
+                              className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-xs font-medium text-rose-900 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-700"
+                            >
+                              Discard
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
